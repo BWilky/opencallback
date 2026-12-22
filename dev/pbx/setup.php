@@ -56,7 +56,20 @@ foreach (['400' => 'Test queue', '401' => 'Second queue'] as $num => $name) {
 }
 $store->linkQueue('400', $profileId);
 
-// 4. Pretend callers and agents.
+// 4. An outbound route (to a pretend carrier), so call backs can be tried through FreePBX's own routing.
+$trunkId = $fpbx->Database->query("SELECT trunkid FROM trunks WHERE name = 'ocbtest'")->fetchColumn();
+if (!$trunkId) {
+    $trunkId = core_trunks_add('custom', 'Local/$OUTNUM$@ocbtest-out', '', '', '', '', '', '', '', 'off', '', 'off', 'ocbtest', '', 'off', '');
+}
+if (!$fpbx->Database->query("SELECT route_id FROM outbound_routes WHERE name = 'ocbtest-route'")->fetchColumn()) {
+    $routing = new \FreePBX\modules\Core\Components\Outboundrouting();
+    $routing->add('ocbtest-route', '', '', '', '', '', 'default', '', [
+        ['match_pattern_prefix' => '', 'match_pattern_pass' => 'NXXNXXXXXX', 'match_cid' => '', 'prepend_digits' => ''],
+        ['match_pattern_prefix' => '', 'match_pattern_pass' => '1NXXNXXXXXX', 'match_cid' => '', 'prepend_digits' => ''],
+    ], [$trunkId]);
+}
+
+// 5. Pretend callers and agents.
 $custom = <<<'CONF'
 ; ---- Open Queue Callback test rig (written by dev/pbx/setup.php) ----
 [ocbtest-call]

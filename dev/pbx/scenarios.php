@@ -268,6 +268,23 @@ $scenarios['webhook: a text posted by the provider is taken in, with the right t
     }
 };
 
+$scenarios['routes: a call back through FreePBX\'s outbound routes shows the profile\'s caller ID'] = function () {
+    $store = \FreePBX::Opencallback()->store();
+    $p = $store->profiles()[0];
+    $store->saveProfile($p['id'], $p['name'], ['dial_context' => 'from-internal'] + $p);
+    try {
+        rig_agent('add', '7001');
+        rig_call('6045550001', '400', 6, menuKeys('1'), 8, 'Pat Test');
+        $c = waitState('6045550001', 'requeued', 70);
+        check(rig_global('OCBT_RANG') === '6045550001|6045550100|Callback Test',
+            'the phone rang through the outbound route showing the profile\'s caller ID (got ' . rig_global('OCBT_RANG') . ')');
+        rig_agent('free', '7001');
+        waitState('6045550001', 'done', 25);
+    } finally {
+        $store->saveProfile($p['id'], $p['name'], $p);
+    }
+};
+
 $scenarios['silent: picking up without pressing a key counts as a failed try'] = function () {
     rig_global('OCBT_ANSWER', 'silent');
     rig_agent('add', '7001');
@@ -340,7 +357,8 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     $web = function ($path, array $post = null) use ($jar) {
         $ch = curl_init('http://localhost/admin/' . $path);
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_COOKIEJAR => $jar, CURLOPT_COOKIEFILE => $jar,
-            CURLOPT_REFERER => 'http://localhost/admin/config.php?display=opencallback', CURLOPT_FOLLOWLOCATION => true]);
+            CURLOPT_REFERER => 'http://localhost/admin/config.php?display=opencallback', CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_USERAGENT => 'ocb-scenarios']);   // FreePBX's own footer needs a browser name
         if ($post !== null) {
             curl_setopt($ch, CURLOPT_POST, true);
             curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($post));
@@ -356,7 +374,9 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     $web('config.php', ['username' => 'ocbadmin', 'password' => 'ocb-test-only']);
     foreach (['display=opencallback', 'display=opencallback&view=form', 'display=opencallback&view=settings', 'display=opencallbackreport'] as $page) {
         list($code, $html) = $web('config.php?' . $page);
-        check($code === 200 && $clean($html) && strpos($html, 'Open Queue Callback') !== false, "the page $page loads without errors");
+        $problem = preg_match('/(Whoops|Fatal error|Stack trace|Warning<\/b>|Notice<\/b>|Deprecated<\/b>).{0,300}/is', $html, $m) ? strip_tags($m[0]) : '';
+        check($code === 200 && $problem === '' && strpos($html, 'Open Queue Callback') !== false,
+            "the page $page loads without errors" . ($problem !== '' ? ' (' . trim(preg_replace('/\s+/', ' ', $problem)) . ')' : " (HTTP $code)"));
     }
     list($code, $html) = $web('config.php?display=opencallback&view=form', ['display' => 'opencallback', 'view' => 'form', 'action' => 'save',
         'id' => '', 'name' => 'Web test', 'country' => 'GB', 'timeout' => '44', 'retries' => '999', 'agents' => 'free',

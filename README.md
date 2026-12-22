@@ -117,9 +117,13 @@ that opted out.
 | Lost calls tab | Whether to keep the place, for how long, after how much waiting, and how often |
 | Messages tab | The wording of every text |
 
-One thing the commercial module has that this one does not: *Handle Queue Announcements*, where its
-service reads out positions itself so that they count callers waiting for a call back. Here the
-queue's own announcements are untouched; the texts give the true place.
+Two things work differently from the commercial module:
+
+- It has *Handle Queue Announcements*, where its service reads out positions itself so that they
+  count callers waiting for a call back. Here the queue's own announcements are untouched; the texts
+  give the true place.
+- Its call back hours follow the time zone of the number being called. Here they follow the time
+  zone you set (the profile's, or the one in Settings).
 
 ## Keeping call backs safe
 

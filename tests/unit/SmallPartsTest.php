@@ -117,3 +117,17 @@ test('texts nobody asked for say how to stop them', function () {
     contains('STOP', $m['msg_first']);
     contains('STOP', $m['msg_lost']);
 });
+
+test('a time zone that does not exist is dropped from a profile', function () {
+    $merge = ['FreePBX\modules\Opencallback\Profile', 'merge'];
+    eq('', $merge(['timezone' => 'Mars/Olympus'])['timezone']);
+    eq('America/Vancouver', $merge(['timezone' => 'America/Vancouver'])['timezone']);
+    eq('', $merge([])['timezone']);
+});
+
+test('call back hours that are not times fall back to the starting ones', function () {
+    $merge = ['FreePBX\modules\Opencallback\Profile', 'merge'];
+    eq('09:00', $merge(['cbstarttime' => 'soon'])['cbstarttime']);
+    eq('17:00', $merge(['cbendtime' => '25:00'])['cbendtime']);
+    eq('08:30', $merge(['cbstarttime' => '8:30'])['cbstarttime']);
+});

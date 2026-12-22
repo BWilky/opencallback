@@ -209,6 +209,8 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
                 $value = (string) max(3, min(300, (int) $value));
             } elseif ($key === 'inbound_mode' && !in_array($value, ['poll', 'webhook', 'off'], true)) {
                 $value = 'poll';
+            } elseif ($key === 'timezone' && $value !== '' && !in_array($value, timezone_identifiers_list(), true)) {
+                $value = '';
             }
             $store->setSetting($key, $value);
         }

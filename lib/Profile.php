@@ -136,6 +136,16 @@ class Profile
             }
             $out[$key] = $value;
         }
+        if ($out['timezone'] !== '' && !in_array($out['timezone'], timezone_identifiers_list(), true)) {
+            $out['timezone'] = '';
+        }
+        foreach (['cbstarttime', 'cbendtime'] as $key) {
+            if (preg_match('/^\s*([01]?\d|2[0-3]):([0-5]\d)\s*$/', $out[$key], $m)) {
+                $out[$key] = sprintf('%02d:%02d', $m[1], $m[2]);
+            } else {
+                $out[$key] = self::defaults()[$key];
+            }
+        }
         return $out;
     }
 }
