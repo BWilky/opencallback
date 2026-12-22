@@ -10,6 +10,7 @@
 	<description>
 		Lets callers leave a queue without losing their place. They can ask for a call back when it is their turn, get texts with their place in line, and get back to their place after a dropped call by calling in again or by replying to a text.
 	</description>
+	<info>https://github.com/BWilky/opencallback</info>
 	<changelog>
 		*0.9.0* First release
 	</changelog>

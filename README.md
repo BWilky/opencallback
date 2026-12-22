@@ -14,10 +14,11 @@ A free FreePBX module that lets callers leave a queue without losing their place
 
 It does what the commercial Queue Callback (part of Queues Pro) does, with the same settings under
 the same names, and adds the texts, the lost-call saving and a few more settings. It is not based on
-that module's code.
+that module's code, and it is not made or endorsed by Sangoma.
 
-Tested on FreePBX 17 with Asterisk 22. Written to also run on FreePBX 16 (PHP 7.4), which has not
-been tried yet.
+Tested on a FreePBX 17 test system with Asterisk 22 and simulated callers. Written to also run on
+FreePBX 16: its unit tests pass on PHP 7.4, but it has not been installed on a FreePBX 16 system
+yet. See [the changelog](CHANGELOG.md) for what each release was tried on.
 
 ## What you need
 
@@ -28,21 +29,24 @@ been tried yet.
 
 ## Install
 
-```sh
-cd /var/www/html/admin/modules
-git clone <this repository> opencallback
-fwconsole ma install opencallback
-fwconsole reload
-fwconsole opencallback start
+In FreePBX, go to Admin > Module Admin > Upload modules, choose *Download (From Web)* and give it
+this address:
+
+```
+https://github.com/BWilky/opencallback/releases/latest/download/opencallback.tar.gz
 ```
 
-Or make a package and upload it under Admin > Module Admin > Upload Modules:
+Then install **Open Queue Callback** from the module list and Apply Config. Or on the command line:
 
 ```sh
-git archive --format=tar.gz --prefix=opencallback/ -o opencallback-0.9.0.tar.gz HEAD
+fwconsole ma downloadinstall https://github.com/BWilky/opencallback/releases/latest/download/opencallback.tar.gz
+fwconsole reload
 ```
 
 The service starts with FreePBX from then on, and a job checks every minute that it is running.
+
+**New to it? The [guide](docs/GUIDE.md) walks through the whole set-up**, from the first profile to
+trying it with your own phone. In FreePBX, the module's **Help** button shows the short version.
 
 ## Set up
 
@@ -50,10 +54,11 @@ The service starts with FreePBX from then on, and a job checks every minute that
    General tab tick the queues that should use it, and pick your country.
 2. **Offer the call back.** A profile is a *destination*. Send callers to it the way you like:
    - *While they wait:* make an IVR (Applications > IVR) with one entry, digit **1**, destination
-     *Open Queue Callback: your profile*. In the queue, under Caller Announcements, choose that IVR
-     as the **IVR Break Out Menu** and set a periodic announcement that tells callers about it. The
+     *Open Queue Callback: your profile*, and an announcement that tells callers about it. The
      recording `ocb-offer` ("To keep your place in line and have us call you back, press 1") comes
-     with the module: add it under Admin > System Recordings to use it.
+     with the module: add it under Admin > System Recordings to use it. In the queue, under Caller
+     Announcements, choose that IVR as the **IVR Break Out Menu** and set its **Repeat Frequency**:
+     the queue plays the IVR's announcement that often.
    - *After a long wait:* set the queue's **Fail Over Destination** to the profile.
    - *From any IVR:* point an entry at the profile and set the profile's **Callback Queue**.
 3. **Apply Config.**
@@ -224,6 +229,28 @@ docker exec ocb-pbx fwconsole reload
 docker exec ocb-pbx fwconsole opencallback start
 docker exec ocb-pbx php /var/www/html/admin/modules/opencallback/dev/pbx/scenarios.php
 ```
+
+`dev/twilio/` holds the same kind of scenarios over the real phone network, between Twilio numbers.
+See [its README](dev/twilio/README.md).
+
+### Keeping private things out
+
+Sign-ins, real phone numbers and anything else of your own belong in `dev/local/`, which Git ignores.
+Before every push, and again before a release is published, a check looks through the files and
+every commit for keys, real-looking phone numbers, e-mail and network addresses:
+
+```sh
+dev/check-private.sh --history
+```
+
+Put words that must never appear (your organisation, people, servers) in
+`dev/local/private-words.txt` and the check looks for those too.
+
+### Making a release
+
+Set the version in `module.xml`, add a section for it to `CHANGELOG.md`, commit, and push a tag
+named `v` plus the version (`v0.9.1`). GitHub runs every check and, if they pass, builds the package
+and publishes the release. `dev/package.sh` builds the same package locally.
 
 The spoken prompts in `sounds/en` were made with Piper, an open-source text-to-speech program, and
 its `en_US-ljspeech` voice (`dev/make-sounds.sh`). You may use and share them freely.

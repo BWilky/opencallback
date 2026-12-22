@@ -1,0 +1,60 @@
+name: Release
+
+# Pushing a tag like v0.9.0 publishes a release, but only after every check has passed.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+    secrets: inherit
+
+  release:
+    name: Publish
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag must be the version in module.xml
+        id: version
+        run: |
+          version=$(sed -n 's:.*<version>\(.*\)</version>.*:\1:p' module.xml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME but module.xml says $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build the package
+        run: dev/package.sh
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v v="${{ steps.version.outputs.version }}" '
+            /^## / { on = ($2 == v) ; next }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section for this version" >&2; exit 1; }
+          cat >> notes.md <<'NOTES'
+
+          ### Install
+
+          In FreePBX: Admin > Module Admin > Upload modules > Download (From Web), with the address of
+          `opencallback.tar.gz` below. Or on the command line:
+
+          ```
+          fwconsole ma downloadinstall https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/opencallback-${{ steps.version.outputs.version }}.tar.gz
+          fwconsole reload
+          ```
+          NOTES
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            "build/opencallback-${{ steps.version.outputs.version }}.tar.gz" build/opencallback.tar.gz \
+            --title "Open Queue Callback ${{ steps.version.outputs.version }}" --notes-file notes.md

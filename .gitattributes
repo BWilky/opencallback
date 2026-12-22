@@ -1,5 +1,7 @@
 # Left out of release packages (git archive):
 /dev export-ignore
 /tests export-ignore
+/.github export-ignore
 /.gitignore export-ignore
 /.gitattributes export-ignore
+/.gitleaks.toml export-ignore
