@@ -1,0 +1,173 @@
+<module>
+	<rawname>opencallback</rawname>
+	<repo>unsupported</repo>
+	<name>Open Queue Callback</name>
+	<version>0.9.0</version>
+	<publisher>Open Queue Callback contributors</publisher>
+	<license>GPLv3+</license>
+	<licenselink>https://www.gnu.org/licenses/gpl-3.0.txt</licenselink>
+	<category>Applications</category>
+	<description>
+		Lets callers leave a queue without losing their place. They can ask for a call back when it is their turn, get texts with their place in line, and get back to their place after a dropped call by calling in again or by replying to a text.
+	</description>
+	<changelog>
+		*0.9.0* First release
+	</changelog>
+	<menuitems>
+		<opencallback>Open Queue Callback</opencallback>
+		<opencallbackreport category="Reports">Open Queue Callback Report</opencallbackreport>
+	</menuitems>
+	<popovers>
+		<opencallback>
+			<display>opencallback</display>
+			<view>form</view>
+		</opencallback>
+	</popovers>
+	<depends>
+		<phpversion>7.4</phpversion>
+		<version>16.0</version>
+		<module>queues ge 16.0</module>
+	</depends>
+	<supported>
+		<version>16.0</version>
+	</supported>
+	<console>
+		<command>
+			<name>opencallback</name>
+		</command>
+	</console>
+	<hooks>
+		<framework class="Start" namespace="FreePBX\Console\Command">
+			<method callingMethod="postAsteriskHooks" class="Opencallback" namespace="FreePBX\modules">startFreepbx</method>
+		</framework>
+		<framework class="Stop" namespace="FreePBX\Console\Command">
+			<method callingMethod="preAsteriskHooks" class="Opencallback" namespace="FreePBX\modules">stopFreepbx</method>
+		</framework>
+		<framework class="Chown" namespace="FreePBX\Console\Command">
+			<method callingMethod="fwcChownFiles" class="Opencallback" namespace="FreePBX\modules">chownFreepbx</method>
+		</framework>
+		<dashboard class="Overview" namespace="FreePBX\modules\Dashboard\Sections">
+			<method callingMethod="getSummary" class="Opencallback" namespace="FreePBX\modules">dashboardService</method>
+		</dashboard>
+	</hooks>
+	<database>
+		<table name="opencallback_config">
+			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
+			<field name="name" type="string" length="60" default=""/>
+			<field name="settings" type="text" notnull="false"/>
+		</table>
+		<table name="opencallback_queues">
+			<field name="queue" type="string" length="20" primarykey="true"/>
+			<field name="cbid" type="integer"/>
+		</table>
+		<table name="opencallback_settings">
+			<field name="keyword" type="string" length="60" primarykey="true"/>
+			<field name="value" type="text" notnull="false"/>
+		</table>
+		<table name="opencallback_calls">
+			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
+			<field name="queue" type="string" length="20" default=""/>
+			<field name="cbid" type="integer" notnull="false"/>
+			<field name="state" type="string" length="12" default="waiting"/>
+			<field name="uniqueid" type="string" length="40" default=""/>
+			<field name="live_uniqueid" type="string" length="40" default=""/>
+			<field name="channel" type="string" length="100" default=""/>
+			<field name="cidnum" type="string" length="40" default=""/>
+			<field name="cidname" type="string" length="80" default=""/>
+			<field name="number" type="string" length="20" default=""/>
+			<field name="dial" type="string" length="40" default=""/>
+			<field name="priority" type="integer" default="0"/>
+			<field name="joined_at" type="integer" default="0"/>
+			<field name="position" type="integer" notnull="false"/>
+			<field name="first_position" type="integer" notnull="false"/>
+			<field name="requested_at" type="integer" notnull="false"/>
+			<field name="requested_via" type="string" length="8" notnull="false"/>
+			<field name="armed" type="integer" default="0"/>
+			<field name="call_now" type="integer" default="0"/>
+			<field name="attempts" type="integer" default="0"/>
+			<field name="next_attempt_at" type="integer" notnull="false"/>
+			<field name="call_started_at" type="integer" notnull="false"/>
+			<field name="answered_at" type="integer" notnull="false"/>
+			<field name="lost_at" type="integer" notnull="false"/>
+			<field name="lost_reason" type="string" length="10" notnull="false"/>
+			<field name="hold_until" type="integer" notnull="false"/>
+			<field name="rescues" type="integer" default="0"/>
+			<field name="lost_text_sent" type="integer" default="0"/>
+			<field name="texts_sent" type="integer" default="0"/>
+			<field name="last_text_at" type="integer" notnull="false"/>
+			<field name="last_text_place" type="integer" notnull="false"/>
+			<field name="first_text_sent" type="integer" default="0"/>
+			<field name="comeback_sent" type="integer" default="0"/>
+			<field name="no_texts" type="integer" default="0"/>
+			<field name="notify" type="string" length="12" notnull="false"/>
+			<field name="recname" type="string" length="160" notnull="false"/>
+			<field name="ended_at" type="integer" notnull="false"/>
+			<field name="result" type="string" length="20" notnull="false"/>
+			<field name="reason" type="string" length="120" notnull="false"/>
+			<field name="agent" type="string" length="80" notnull="false"/>
+			<field name="created_at" type="integer" default="0"/>
+			<field name="updated_at" type="integer" default="0"/>
+			<key name="ocb_calls_state" type="index">
+				<column name="state"/>
+			</key>
+			<key name="ocb_calls_live" type="index">
+				<column name="live_uniqueid"/>
+			</key>
+			<key name="ocb_calls_uniqueid" type="index">
+				<column name="uniqueid"/>
+			</key>
+			<key name="ocb_calls_created" type="index">
+				<column name="created_at"/>
+			</key>
+		</table>
+		<table name="opencallback_events">
+			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
+			<field name="call_id" type="integer" default="0"/>
+			<field name="at" type="integer" default="0"/>
+			<field name="event" type="string" length="30" default=""/>
+			<field name="detail" type="string" length="250" notnull="false"/>
+			<key name="ocb_events_call" type="index">
+				<column name="call_id"/>
+			</key>
+		</table>
+		<table name="opencallback_texts">
+			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
+			<field name="call_id" type="integer" notnull="false"/>
+			<field name="at" type="integer" default="0"/>
+			<field name="direction" type="string" length="3" default="out"/>
+			<field name="number" type="string" length="20" default=""/>
+			<field name="kind" type="string" length="20" default=""/>
+			<field name="body" type="text" notnull="false"/>
+			<field name="status" type="string" length="20" default=""/>
+			<field name="sid" type="string" length="64" default=""/>
+			<field name="error" type="string" length="160" notnull="false"/>
+			<key name="ocb_texts_call" type="index">
+				<column name="call_id"/>
+			</key>
+			<key name="ocb_texts_at" type="index">
+				<column name="at"/>
+			</key>
+		</table>
+		<table name="opencallback_numbers">
+			<field name="number" type="string" length="20" primarykey="true"/>
+			<field name="status" type="string" length="12" default=""/>
+			<field name="delivered" type="integer" default="0"/>
+			<field name="updated_at" type="integer" default="0"/>
+		</table>
+		<table name="opencallback_inbox">
+			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
+			<field name="sid" type="string" length="64" default=""/>
+			<field name="sender" type="string" length="20" default=""/>
+			<field name="recipient" type="string" length="20" default=""/>
+			<field name="body" type="text" notnull="false"/>
+			<field name="received_at" type="integer" default="0"/>
+			<field name="processed" type="integer" default="0"/>
+			<key name="ocb_inbox_sid" type="unique">
+				<column name="sid"/>
+			</key>
+			<key name="ocb_inbox_processed" type="index">
+				<column name="processed"/>
+			</key>
+		</table>
+	</database>
+</module>

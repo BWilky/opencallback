@@ -1,0 +1,5 @@
+.env*
+dev/tools/
+dev/local/
+*.log
+.DS_Store

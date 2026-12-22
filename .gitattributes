@@ -1,0 +1,5 @@
+# Left out of release packages (git archive):
+/dev export-ignore
+/tests export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore

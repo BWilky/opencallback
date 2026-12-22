@@ -1,0 +1,113 @@
+<?php
+namespace FreePBX\modules\Opencallback;
+
+/**
+ * Changes to a call that both the service and the phone-menu steps make.
+ */
+class Calls
+{
+    protected $store;
+    protected $clock;
+
+    public function __construct(Store $store, ClockInterface $clock)
+    {
+        $this->store = $store;
+        $this->clock = $clock;
+    }
+
+    /** The profile that governs a call: the one it asked for, else the one its queue is linked to. */
+    public function profileFor(array $call)
+    {
+        $p = !empty($call['cbid']) ? $this->store->profile($call['cbid']) : null;
+        return $p ?: $this->store->queueProfile($call['queue']);
+    }
+
+    public function timezone(array $profile = null)
+    {
+        $tz = $profile && $profile['timezone'] !== '' ? $profile['timezone'] : $this->store->setting('timezone', '');
+        return $tz !== '' ? $tz : date_default_timezone_get();
+    }
+
+    /** Finish a call: it no longer has a place in line. */
+    public function close(array $call, $state, $reason = '', $notify = null)
+    {
+        $this->store->updateCall($call['id'], ['state' => $state, 'result' => $state === 'done' ? 'answered' : $state,
+            'reason' => $reason, 'ended_at' => $this->clock->now(), 'armed' => 0, 'call_now' => 0, 'notify' => $notify]);
+        $this->store->event($call['id'], $state, $reason);
+    }
+
+    /** Save the caller's place for a call back. */
+    public function hold(array $call, array $profile, $via, array $more = [])
+    {
+        $fields = $more + [
+            'state' => 'held', 'cbid' => $profile['id'], 'requested_at' => $this->clock->now(), 'requested_via' => $via,
+            'armed' => 0, 'attempts' => 0, 'next_attempt_at' => null, 'call_now' => 0, 'notify' => 'confirm',
+            'ended_at' => null, 'result' => null, 'reason' => null,
+        ];
+        if ($profile['cbqueue'] !== '') {
+            $fields['queue'] = $profile['cbqueue'];
+        }
+        $this->store->updateCall($call['id'], $fields);
+        $this->store->event($call['id'], 'requested', $via);
+    }
+
+    /** A try at calling back did not get the caller. Try again later, or give up. */
+    public function attemptFailed(array $call, $reason)
+    {
+        $profile = $this->profileFor($call);
+        $now = $this->clock->now();
+        $retries = $profile ? $profile['retries'] : 0;
+        if ($call['attempts'] > $retries) {
+            if ($profile && $profile['rescue'] && $profile['rescue_rejoin']) {
+                $this->store->updateCall($call['id'], ['state' => 'lost', 'lost_reason' => 'missed', 'lost_at' => $now,
+                    'hold_until' => $now + $profile['rescue_minutes'] * 60, 'lost_text_sent' => 1, 'notify' => 'cb_failed',
+                    'call_now' => 0, 'next_attempt_at' => null]);
+                $this->store->event($call['id'], 'missed', $reason . '; place kept for a while');
+            } else {
+                $this->close($call, 'failed', $reason, 'cb_closed');
+            }
+            return;
+        }
+        $delay = $profile ? $profile['retrydelay'] : 120;
+        $this->store->updateCall($call['id'], ['state' => 'held', 'next_attempt_at' => $now + $delay, 'call_now' => 0,
+            'notify' => 'cb_missed']);
+        $this->store->event($call['id'], 'try-failed', $reason);
+    }
+
+    /**
+     * The entries Line needs for one queue, from what is saved. Callers on the line are those the
+     * service last saw in the queue.
+     */
+    public function lineEntries($queue, array $present = null)
+    {
+        $entries = [];
+        foreach ($this->store->activeInQueue($queue) as $c) {
+            $live = in_array($c['state'], ['waiting', 'requeued'], true);
+            $real = $live && ($present === null ? $c['position'] !== null : isset($present[$c['live_uniqueid']]));
+            $entries[] = [
+                'id' => $c['id'], 'seq' => $c['id'], 'real' => $real,
+                'pos' => $real ? ($present === null ? $c['position'] : $present[$c['live_uniqueid']]) : null,
+                'prio' => $c['priority'], 'joined' => $c['joined_at'],
+                // Someone on their way back into the queue will take an agent as surely as a ringing call back.
+                'state' => ($live && !$real) ? 'calling' : $c['state'],
+                'call' => $c,
+            ];
+        }
+        return $entries;
+    }
+
+    protected static function entryFor(array $call)
+    {
+        return ['id' => $call['id'], 'seq' => $call['id'], 'real' => false, 'pos' => null, 'prio' => $call['priority'],
+            'joined' => $call['joined_at'], 'state' => $call['state']];
+    }
+
+    /** Where in the queue itself this caller should go back in. */
+    public function insertPosition(array $call, $queue)
+    {
+        $others = array_filter($this->lineEntries($queue), function ($e) use ($call) {
+            return $e['id'] !== $call['id'];
+        });
+        return Line::insertPosition($others, self::entryFor($call));
+    }
+}

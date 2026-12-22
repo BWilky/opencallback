@@ -1,0 +1,94 @@
+<?php
+use FreePBX\modules\Opencallback\Commands;
+use FreePBX\modules\Opencallback\Schedule;
+use FreePBX\modules\Opencallback\Template;
+
+test('a template fills in its fields', function () {
+    eq("You're number 3 in line.", Template::render("You're number {place} in line.", ['place' => 3]));
+});
+
+test('a template drops fields it has no value for', function () {
+    eq('Call  now', Template::render('Call {number} now', []));
+});
+
+test('a template leaves other braces alone', function () {
+    eq('{ place } 4', Template::render('{ place } {place}', ['place' => 4]));
+});
+
+test('replies asking for a call back are understood', function () {
+    foreach (['1', 'c', ' C ', 'Call', 'call back', 'CALLBACK', 'call me', 'Yes', 'y', 'Call me!'] as $body) {
+        eq('callback', Commands::parse($body), $body);
+    }
+});
+
+test('replies asking for a call right now are understood', function () {
+    foreach (['2', 'now', 'Call now', 'NOW!'] as $body) {
+        eq('now', Commands::parse($body), $body);
+    }
+});
+
+test('replies cancelling are understood', function () {
+    foreach (['x', 'X', '0', 'no', 'N'] as $body) {
+        eq('cancel', Commands::parse($body), $body);
+    }
+});
+
+test('replies asking for the place in line are understood', function () {
+    foreach (['?', 'p', 'place', 'Status', 'where'] as $body) {
+        eq('status', Commands::parse($body), $body);
+    }
+});
+
+test('carrier opt-out and opt-in words are recognised', function () {
+    foreach (['stop', 'STOP', 'Unsubscribe', 'cancel', 'end', 'quit', 'stopall'] as $body) {
+        eq('optout', Commands::parse($body), $body);
+    }
+    foreach (['start', 'UNSTOP'] as $body) {
+        eq('optin', Commands::parse($body), $body);
+    }
+});
+
+test('anything else is unknown', function () {
+    eq('unknown', Commands::parse('hello there'));
+    eq('unknown', Commands::parse(''));
+    eq('unknown', Commands::parse('12'));
+});
+
+test('a time inside the window is allowed', function () {
+    $noon = (new DateTime('2026-12-22 12:00:00', new DateTimeZone('America/Vancouver')))->getTimestamp();
+    ok(Schedule::inWindow('09:00', '17:00', $noon, 'America/Vancouver'));
+    ok(!Schedule::inWindow('13:00', '17:00', $noon, 'America/Vancouver'));
+});
+
+test('the window uses the time zone it is given', function () {
+    $noonVancouver = (new DateTime('2026-12-22 12:00:00', new DateTimeZone('America/Vancouver')))->getTimestamp();
+    ok(!Schedule::inWindow('09:00', '14:00', $noonVancouver, 'America/Toronto'));
+});
+
+test('a window may run past midnight', function () {
+    $tz = 'UTC';
+    $at = function ($hm) {
+        return (new DateTime('2026-12-22 ' . $hm . ':00', new DateTimeZone('UTC')))->getTimestamp();
+    };
+    ok(Schedule::inWindow('22:00', '06:00', $at('23:30'), $tz));
+    ok(Schedule::inWindow('22:00', '06:00', $at('05:59'), $tz));
+    ok(!Schedule::inWindow('22:00', '06:00', $at('12:00'), $tz));
+});
+
+test('the end of the window is not included and the start is', function () {
+    $at = function ($hm) {
+        return (new DateTime('2026-12-22 ' . $hm . ':00', new DateTimeZone('UTC')))->getTimestamp();
+    };
+    ok(Schedule::inWindow('09:00', '17:00', $at('09:00'), 'UTC'));
+    ok(!Schedule::inWindow('09:00', '17:00', $at('17:00'), 'UTC'));
+});
+
+test('an empty or equal window is always open', function () {
+    ok(Schedule::inWindow('', '', 1000, 'UTC'));
+    ok(Schedule::inWindow('08:00', '08:00', 1000, 'UTC'));
+});
+
+test('a clock time is shown in the time zone given', function () {
+    $t = (new DateTime('2026-12-22 15:45:00', new DateTimeZone('America/Vancouver')))->getTimestamp();
+    eq('3:45 PM', Schedule::clock($t, 'America/Vancouver'));
+});
