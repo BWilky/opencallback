@@ -29,21 +29,23 @@ yet. See [the changelog](CHANGELOG.md) for what each release was tried on.
 
 ## Install
 
-In FreePBX, go to Admin > Module Admin > Upload modules, choose *Download (From Web)* and give it
-this address:
+In FreePBX, go to Admin > Module Admin > Module Updates > Upload modules, and give *Download (From
+Web)* this address:
 
 ```
 https://github.com/BWilky/opencallback/releases/latest/download/opencallback.tar.gz
 ```
 
-Then install **Open Queue Callback** from the module list and Apply Config. Or on the command line:
+Then press *Manage local modules*, install **Open Queue Callback** from the list and Apply Config.
+Or on the command line:
 
 ```sh
 fwconsole ma downloadinstall https://github.com/BWilky/opencallback/releases/latest/download/opencallback.tar.gz
 fwconsole reload
 ```
 
-The service starts with FreePBX from then on, and a job checks every minute that it is running.
+The module's service starts within a minute (or at once with `fwconsole opencallback start`), starts
+with FreePBX from then on, and a job checks every minute that it is running.
 
 **New to it? The [guide](docs/GUIDE.md) walks through the whole set-up**, from the first profile to
 trying it with your own phone. In FreePBX, the module's **Help** button shows the short version.

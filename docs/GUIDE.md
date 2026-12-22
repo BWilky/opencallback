@@ -35,15 +35,16 @@ Call backs work on their own. Texts need an account with a text provider.
 
 You need FreePBX 16 or 17 with the Queues module. (It is tested on FreePBX 17.)
 
-**From the web pages.** Admin > Module Admin > Upload modules. Choose *Download (From Web)*, paste
-this address and press *Download (From Web)*:
+**From the web pages.** Admin > Module Admin > Module Updates > **Upload modules**. Leave the type
+on *Download (From Web)*, paste this address into **Download Remote Module** and press
+*Download (From Web)*:
 
 ```
 https://github.com/BWilky/opencallback/releases/latest/download/opencallback.tar.gz
 ```
 
-Then go to *Local module administration*, find **Open Queue Callback** under Applications, choose
-*Install*, press *Process* and confirm. Finish with **Apply Config**.
+Then press **Manage local modules**, find **Open Queue Callback** under Applications, click it,
+choose *Install*, press *Process* and then *Confirm*. Finish with **Apply Config**.
 
 **From the command line.**
 
@@ -52,8 +53,9 @@ fwconsole ma downloadinstall https://github.com/BWilky/opencallback/releases/lat
 fwconsole reload
 ```
 
-Either way, a small service starts and from then on starts with FreePBX. Applications > Open Queue
-Callback shows a green line when it is running.
+Either way, the module's small service starts within a minute, and from then on starts with
+FreePBX. Applications > Open Queue Callback shows a green line when it is running, and a button to
+start it when it is not.
 
 FreePBX marks the module as **unsigned**, because only Sangoma can sign modules for its own
 repository. You will see a notice about it on the dashboard. It is information, not an error.

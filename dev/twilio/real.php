@@ -15,6 +15,7 @@ require __DIR__ . '/../pbx/lib.php';
 require __DIR__ . '/rig.php';
 
 $GLOBALS['real_calls'] = [];
+$GLOBALS['real_seen'] = ['texts' => [], 'calls' => []];
 
 /** Caller $role rings the business line, then does what $twiml says. Returns Twilio's id for the call. */
 function real_call($role, $twiml)
@@ -56,26 +57,57 @@ function real_text($role, $words)
     say("caller $role texts \"$words\"");
 }
 
-/** The texts from the business line that have reached caller $role's number since $since, newest first. */
-function real_inbox($role, $since)
+/** Every text from the business line that Twilio shows at caller $role's number lately: id => words, newest first. */
+function real_inbox_all($role)
 {
     list(, $json) = tw('GET', '/Messages.json?' . http_build_query(['To' => tw_number($role), 'From' => tw_number('biz'),
-        'DateSent>' => gmdate('Y-m-d', $since - 86400), 'PageSize' => 50]));
+        'DateSent>' => gmdate('Y-m-d', time() - 86400), 'PageSize' => 100]));
     $out = [];
     foreach ($json['messages'] ?? [] as $m) {
-        $at = strtotime((string) ($m['date_created'] ?? $m['date_sent'] ?? ''));
-        if (($m['direction'] ?? '') === 'inbound' && $at >= $since - 5) {
-            $out[] = (string) $m['body'];
+        if (($m['direction'] ?? '') === 'inbound') {
+            $out[(string) $m['sid']] = (string) $m['body'];
         }
     }
     return $out;
 }
 
-/** Wait until a text containing $words has really arrived at caller $role's number. */
-function real_wait_text($role, $words, $since, $seconds = 60)
+/** Every call from the business line to caller $role's number in Twilio's log: id => status. */
+function real_calls_all($role)
 {
-    return waitFor(function () use ($role, $words, $since) {
-        foreach (real_inbox($role, $since) as $body) {
+    list(, $json) = tw('GET', '/Calls.json?' . http_build_query(['To' => tw_number($role), 'From' => tw_number('biz'), 'PageSize' => 50]));
+    $out = [];
+    foreach ($json['calls'] ?? [] as $c) {
+        $out[(string) $c['sid']] = (string) ($c['status'] ?? '');
+    }
+    return $out;
+}
+
+/**
+ * Remember which texts and calls are already there, so that only new ones count from here on.
+ * Going by their ids, not by the time, keeps a clock that is a little off from hiding or inventing one.
+ */
+function real_mark()
+{
+    $GLOBALS['real_seen'] = ['texts' => real_inbox_all('a') + real_inbox_all('b'), 'calls' => real_calls_all('a') + real_calls_all('b')];
+}
+
+/** The texts from the business line that have reached caller $role's number since the last real_mark(). */
+function real_inbox($role)
+{
+    return array_values(array_diff_key(real_inbox_all($role), $GLOBALS['real_seen']['texts']));
+}
+
+/** Calls from the business line to caller $role's number since the last real_mark(), as Twilio logged them. */
+function real_calls_to($role)
+{
+    return array_diff_key(real_calls_all($role), $GLOBALS['real_seen']['calls']);
+}
+
+/** Wait until a text containing $words has really arrived at caller $role's number. */
+function real_wait_text($role, $words, $seconds = 60)
+{
+    return waitFor(function () use ($role, $words) {
+        foreach (real_inbox($role) as $body) {
             if ($words === '' || stripos($body, $words) !== false) {
                 return $body;
             }
@@ -94,15 +126,6 @@ function real_delivered($number, $kind, $seconds = 90)
         }
         return ($t && $t['status'] === 'delivered') ? $t : null;
     }, $seconds, "the module's record of the \"$kind\" text says delivered");
-}
-
-/** Calls from the business line to caller $role's number since $since, as Twilio logged them. */
-function real_calls_to($role, $since)
-{
-    list(, $json) = tw('GET', '/Calls.json?' . http_build_query(['To' => tw_number($role), 'From' => tw_number('biz'), 'PageSize' => 20]));
-    return array_values(array_filter($json['calls'] ?? [], function ($c) use ($since) {
-        return strtotime((string) ($c['start_time'] ?? $c['date_created'] ?? '')) >= $since - 5;
-    }));
 }
 
 /** Hang up everything and forget all calls, but remember which replies were already read. */
@@ -125,6 +148,7 @@ function real_reset()
     foreach (['a', 'b'] as $role) {
         real_phone($role, 'accept');
     }
+    real_mark();
 }
 
 /** Two callers on hold behind a busy agent: A in front, B second. Returns B's call id at Twilio. */
@@ -143,7 +167,6 @@ $onlyWhenNamed = [];
 
 $scenarios['text: a caller who drops gets a real text, and gets their place back by ringing in'] = function () {
     $b = tw_number('b');
-    $since = time();
     $callB = real_two_on_hold();
     sleep(8);   // long enough on hold for the place to be worth keeping
     real_hangup($callB);
@@ -154,7 +177,7 @@ $scenarios['text: a caller who drops gets a real text, and gets their place back
         return ($t && $t['sid'] !== '') ? $t : null;
     }, 20, 'the module handed a lost-call text to Twilio');
     check(strpos($t['body'], 'number 2') !== false, 'the text gives place 2: ' . $t['body']);
-    real_wait_text('b', 'number 2', $since, 90);
+    real_wait_text('b', 'number 2', 90);
     real_delivered($b, 'lost');
     real_call('b', tw_pause(300));
     waitState($b, 'requeued', 60);
@@ -166,12 +189,11 @@ $scenarios['text: a caller who drops gets a real text, and gets their place back
 $scenarios['reply: a lost caller replies 1 by text and is called back on their real number'] = function () {
     $a = tw_number('a');
     $b = tw_number('b');
-    $since = time();
     $callB = real_two_on_hold();
     sleep(8);
     real_hangup($callB);
     waitState($b, 'lost', 40);
-    real_wait_text('b', '', $since, 90);
+    real_wait_text('b', '', 90);
     real_text('b', '1');
     $c = waitState($b, 'held', 60);
     check($c['requested_via'] === 'lost', 'the reply saved their place for a call back');
@@ -182,7 +204,7 @@ $scenarios['reply: a lost caller replies 1 by text and is called back on their r
     rig_agent('free', '7001');
     waitState($a, 'done', 60);
     waitState($b, 'requeued', 120);   // rung on the real number, picked up, 1 pressed
-    $rung = real_calls_to('b', $since);
+    $rung = real_calls_to('b');
     check(count($rung) >= 1, "Twilio logged the call to the caller's number, showing the business line as the caller");
     rig_agent('free', '7001');
     $c = waitState($b, 'done', 60);
@@ -208,12 +230,11 @@ $scenarios['menu: a caller presses 1 in the queue on a real call, confirms their
 
 $scenarios['place: a place-in-line text arrives, and "?", "C" and "X" by text are answered'] = function () {
     $b = tw_number('b');
-    $since = time();
     $callB = real_two_on_hold();
     waitFor(function () use ($b) {
         return textOf($b, 'first');
     }, 60, 'the second caller was sent a first text');
-    real_wait_text('b', 'number 2', $since, 90);
+    real_wait_text('b', 'number 2', 90);
     real_text('b', '?');
     waitFor(function () use ($b) {
         return textOf($b, 'status');
@@ -247,12 +268,11 @@ $onlyWhenNamed['stop: STOP by text ends the texts, START brings them back'] = fu
         throw new ScenarioFailed('the STOP test only runs with numbers the rig rented itself');
     }
     $b = tw_number('b');
-    $since = time();
     $callB = real_two_on_hold();
     waitFor(function () use ($b) {
         return textOf($b, 'first');
     }, 60, 'the second caller was sent a first text');
-    real_wait_text('b', '', $since, 90);
+    real_wait_text('b', '', 90);
     real_text('b', 'STOP');
     try {
         waitFor(function () use ($b) {
@@ -280,7 +300,7 @@ $args = array_slice($argv, 1);
 if (($args[0] ?? '') === 'selftest') {
     // Each of this script's own Twilio steps, once. Against the real Twilio this places one short call and two texts.
     try {
-        $since = time();
+        real_mark();
         real_phone('a', 'decline');
         $n = tw_find_number(tw_number('a'));
         check($n && strpos($n['voice_url'], rawurlencode('<Play digits="2"/>')) !== false, "caller a's phone was told to press 2");
@@ -290,7 +310,7 @@ if (($args[0] ?? '') === 'selftest') {
         list(, $call) = tw('GET', '/Calls/' . $sid . '.json');
         check(in_array($call['status'] ?? '', ['completed', 'canceled'], true), 'a call can be placed and hung up (' . ($call['status'] ?? '?') . ')');
         tw('POST', '/Messages.json', ['From' => tw_number('biz'), 'To' => tw_number('a'), 'Body' => 'selftest: you are number 2']);
-        real_wait_text('a', 'number 2', $since, 60);
+        real_wait_text('a', 'number 2', 60);
         real_text('a', '?');
         $GLOBALS['real_calls'] = [];
         echo "   PASS\n";
