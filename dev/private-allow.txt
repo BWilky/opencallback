@@ -1,0 +1,13 @@
+# Made-up examples that look real to dev/check-private.sh. One per line; "#" starts a comment.
+# Only add something here after checking that it belongs to nobody.
+
+# The sample request in Twilio's documentation on checking a webhook's signature. The test uses
+# it because the documentation also gives the signature it must produce.
++12349013030
+2349013030
+
+# From the range the UK regulator keeps for television and radio dramas (020 7946 0xxx).
++442079460958
+
+# One of the mobile numbers the Australian regulator keeps for fiction (0491 570 156).
++61491570156

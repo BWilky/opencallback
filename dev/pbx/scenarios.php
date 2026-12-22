@@ -6,74 +6,7 @@
  *   php scenarios.php            run them all
  *   php scenarios.php menu lost  run those whose name contains "menu" or "lost"
  */
-require __DIR__ . '/rig.php';
-
-$GLOBALS['db'] = \FreePBX::Database();
-
-class ScenarioFailed extends Exception
-{
-}
-
-function say($text)
-{
-    echo '      ' . date('H:i:s') . ' ' . $text . "\n";
-}
-
-function check($condition, $what)
-{
-    if (!$condition) {
-        throw new ScenarioFailed($what);
-    }
-    say('ok: ' . $what);
-}
-
-function row($sql, array $args = [])
-{
-    $st = $GLOBALS['db']->prepare($sql);
-    $st->execute($args);
-    return $st->fetch(PDO::FETCH_ASSOC);
-}
-
-/** The newest call record for a caller's number. */
-function callOf($cid)
-{
-    return row('SELECT * FROM opencallback_calls WHERE cidnum = ? OR dial = ? ORDER BY id DESC LIMIT 1', [$cid, $cid]);
-}
-
-function textOf($cid, $kind)
-{
-    return row("SELECT * FROM opencallback_texts WHERE number = ? AND kind = ? AND direction = 'out' ORDER BY id DESC LIMIT 1",
-        ['+1' . $cid, $kind]);
-}
-
-function waitFor(callable $condition, $seconds, $what)
-{
-    $until = microtime(true) + $seconds;
-    do {
-        $r = $condition();
-        if ($r) {
-            say('ok: ' . $what);
-            return $r;
-        }
-        usleep(400000);
-    } while (microtime(true) < $until);
-    throw new ScenarioFailed('timed out after ' . $seconds . ' s waiting for: ' . $what);
-}
-
-function waitState($cid, $state, $seconds)
-{
-    return waitFor(function () use ($cid, $state) {
-        $c = callOf($cid);
-        return ($c && $c['state'] === $state) ? $c : null;
-    }, $seconds, "caller $cid is \"$state\"");
-}
-
-function reply($cid, $words)
-{
-    $GLOBALS['db']->prepare('INSERT INTO opencallback_inbox (sid, sender, recipient, body, received_at, processed) VALUES (?, ?, ?, ?, ?, 0)')
-        ->execute(['test-' . uniqid(), '+1' . $cid, '', $words, time()]);
-    say("text from $cid: \"$words\"");
-}
+require __DIR__ . '/lib.php';
 
 /** Keys for the call back menu: press 1 to leave the queue, wait for the number to be read out, press $then. */
 function menuKeys($then = '1')
@@ -382,6 +315,11 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
         check($code === 200 && $problem === '' && strpos($html, 'Open Queue Callback') !== false,
             "the page $page loads without errors" . ($problem !== '' ? ' (' . trim(preg_replace('/\s+/', ' ', $problem)) . ')' : " (HTTP $code)"));
     }
+    list($code, $html) = $web('config.php?display=opencallback&view=help');
+    check($code === 200 && $clean($html) && strpos($html, 'id="ocb-help"') !== false, 'the help page shows');
+    check(strpos($html, 'docs/GUIDE.md') !== false, 'and points to the full guide');
+    list(, $html) = $web('config.php?display=opencallback');
+    check(strpos($html, 'view=help') !== false, 'the list of profiles has a Help button');
     list($code, $html) = $web('config.php?display=opencallback&view=form', ['display' => 'opencallback', 'view' => 'form', 'action' => 'save',
         'id' => '', 'name' => 'Web test', 'country' => 'GB', 'timeout' => '44', 'retries' => '999', 'agents' => 'free',
         'texts' => '1', 'msg_moving' => 'Now {place}.', 'queues' => ['401'], 'cbstarttime' => '08:30', 'cbendtime' => '18:00']);
@@ -438,36 +376,4 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
 
 // ---- run -------------------------------------------------------------------------------------
 
-$filters = array_slice($argv, 1);
-$passed = 0;
-$failed = [];
-foreach ($scenarios as $name => $fn) {
-    $wanted = !$filters;
-    foreach ($filters as $f) {
-        $wanted = $wanted || stripos($name, $f) !== false;
-    }
-    if (!$wanted) {
-        continue;
-    }
-    echo "\n== $name\n";
-    rig_reset();
-    sleep(1);
-    try {
-        $fn();
-        echo "   PASS\n";
-        $passed++;
-    } catch (ScenarioFailed $e) {
-        echo '   FAIL: ' . $e->getMessage() . "\n";
-        $failed[] = $name;
-        $c = row('SELECT id FROM opencallback_calls ORDER BY id DESC LIMIT 1');
-        if ($c) {
-            passthru('fwconsole opencallback list --all; fwconsole opencallback trace ' . (int) $c['id']);
-        }
-    }
-}
-rig_reset();
-echo "\n$passed passed, " . count($failed) . " failed\n";
-foreach ($failed as $f) {
-    echo "  failed: $f\n";
-}
-exit($failed ? 1 : 0);
+exit(run_scenarios($scenarios, array_slice($argv, 1), 'rig_reset') ? 1 : 0);

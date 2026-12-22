@@ -120,5 +120,13 @@ $now = is_file($file) ? file_get_contents($file) : '';
 $now = preg_replace('/; ---- Open Queue Callback test rig.*; ---- end of test rig ----\n?/s', '', $now);
 file_put_contents($file, rtrim($now) . "\n" . $custom . "\n");
 
+// 6. A sign-in for the web pages (ocbadmin / ocb-test-only), and FreePBX's first-run pages marked as
+//    done. The test system only listens on this machine, so this password is not a secret.
+if (!$fpbx->Database->query("SELECT username FROM ampusers WHERE username = 'ocbadmin'")->fetchColumn()) {
+    $fpbx->Database->prepare("INSERT INTO ampusers (username, password_sha1, sections) VALUES ('ocbadmin', ?, '*')")
+        ->execute([sha1('ocb-test-only')]);
+}
+$fpbx->OOBE->setConfig('completed', ['framework' => 'framework', 'soundlang' => 'soundlang']);
+
 needreload();
-echo "profile $profileId, break-out menu $ivrId, queues 400 and 401\n";
+echo "profile $profileId, break-out menu $ivrId, queues 400 and 401, web sign-in ocbadmin\n";
