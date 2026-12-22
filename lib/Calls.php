@@ -51,6 +51,33 @@ class Calls
         $this->store->event($call['id'], 'requested', $via);
     }
 
+    /**
+     * The caller hung up, or was cut off, while they had a place in line: on the phone in the
+     * queue, or in the call back menu.
+     *
+     * @param bool $reachable whether they can be texted (ringing in again is the other way back)
+     */
+    public function dropped(array $call, ?array $profile = null, $reachable = false)
+    {
+        $now = $this->clock->now();
+        if ($call['armed'] && $profile) {
+            $this->hold($call, $profile, 'sms');
+            return;
+        }
+        $savable = $profile && $profile['rescue']
+            && $now - $call['joined_at'] >= $profile['rescue_min_wait']
+            && $call['rescues'] < $profile['max_rescues']
+            && ($profile['rescue_rejoin'] || $reachable);
+        if (!$savable) {
+            $this->close($call, 'abandoned', 'hung up while waiting');
+            return;
+        }
+        $this->store->updateCall($call['id'], ['state' => 'lost', 'lost_reason' => 'hangup', 'lost_at' => $now,
+            'hold_until' => $now + $profile['rescue_minutes'] * 60, 'rescues' => $call['rescues'] + 1,
+            'lost_text_sent' => 0, 'ended_at' => null, 'result' => null, 'reason' => null]);
+        $this->store->event($call['id'], 'lost', 'hung up while waiting; place kept for ' . $profile['rescue_minutes'] . ' min');
+    }
+
     /** A try at calling back did not get the caller. Try again later, or give up. */
     public function attemptFailed(array $call, $reason)
     {

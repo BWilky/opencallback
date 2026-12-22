@@ -91,6 +91,16 @@ class Flow extends Calls
         return ['ok' => true, 'place' => $place];
     }
 
+    /** The caller hung up in the call back menu without saving a call back. */
+    public function menuHangup($sessionId)
+    {
+        $call = $this->store->call($sessionId);
+        if ($call && in_array($call['state'], ['exited', 'waiting', 'requeued'], true)) {
+            $this->dropped($call, $this->profileFor($call), $call['number'] !== '');
+        }
+        return ['ok' => true];
+    }
+
     /** The caller changed their mind (or call backs are not on offer): back into the queue, same place. */
     public function returnToQueue($sessionId, $uniqueid)
     {

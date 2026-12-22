@@ -56,6 +56,9 @@ try {
             $agi->set('OCB_POSITION', $r['position'] ?? '');
             $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
             break;
+        case 'menu-hangup':
+            $flow->menuHangup((int) $agi->arg(2));
+            break;
         case 'answered':
             $r = $flow->callbackAnswered((int) $agi->arg(2));
             $rec = $r['recname'] ?? '';

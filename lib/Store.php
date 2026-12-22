@@ -265,6 +265,13 @@ class Store
         return $r && $r['delivered'] === 1;
     }
 
+    /** When any text last went out to this number, or 0. */
+    public function lastTextTo($number)
+    {
+        return (int) $this->run("SELECT MAX(at) FROM opencallback_texts WHERE number = ? AND direction = 'out' AND status <> 'failed'",
+            [$number])->fetchColumn();
+    }
+
     /** When a text of this kind last went to this number, or 0. */
     public function lastTextAt($number, $kind)
     {

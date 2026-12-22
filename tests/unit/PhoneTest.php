@@ -81,3 +81,22 @@ test('the calling code of a country can be looked up', function () {
     eq('44', Phone::callingCode('GB'));
     eq('1', Phone::callingCode('nowhere'));
 });
+
+test('a number can be written the way it is dialled inside its own country', function () {
+    eq('6045551234', Phone::national('+16045551234', 'CA'));
+    eq('02079460958', Phone::national('+442079460958', 'GB'));
+    eq('0491570156', Phone::national('+61491570156', 'AU'));
+});
+
+test('a number from another country is written with the international prefix', function () {
+    eq('011442079460958', Phone::national('+442079460958', 'US'));
+    eq('0016045551234', Phone::national('+16045551234', 'GB'));
+});
+
+test('the number to dial follows the format the profile asks for', function () {
+    eq('16045551234', Phone::dialString('16045551234', 'asis', 'CA'));
+    eq('6045551234', Phone::dialString('16045551234', 'national', 'CA'));
+    eq('+16045551234', Phone::dialString('6045551234', 'e164', 'CA'));
+    eq('16045551234', Phone::dialString('6045551234', 'digits', 'CA'));
+    eq('101', Phone::dialString('101', 'e164', 'CA'), 'something that is not a full number is left as it is');
+});

@@ -24,6 +24,14 @@ class Profile
             'prompt_callback' => 0,
             'prompt_accept' => 0,
             'announcement' => 0,
+            'prompt_callat' => 0,
+            'prompt_confirm' => 0,
+            'prompt_confirm_only' => 0,
+            'prompt_invalid' => 0,
+            'prompt_unavailable' => 0,
+            'prompt_returning' => 0,
+            'prompt_welcome' => 0,
+            'prompt_cancelled' => 0,
             'cbqueue' => '',
             'timeout' => 30,
             'retries' => 2,
@@ -38,6 +46,7 @@ class Profile
             'agents' => 'loggedin',
             'max_hold_minutes' => 480,
             'dial_context' => 'from-internal',
+            'dial_format' => 'asis',
             'cid_prefix' => 'CB:',
             'welcome_back' => 1,
             // Texts.
@@ -66,7 +75,7 @@ class Profile
     public static function messages()
     {
         return [
-            'msg_first' => "{brand}: you're number {place} in line. Stay on the call and we'll text you as you move up. Reply 1 to hang up and get a call back instead.",
+            'msg_first' => "{brand}: you're number {place} in line. Stay on the call; we'll text as you move up. Reply 1 to hang up and get a call back, STOP to opt out.",
             'msg_moving' => "You're now number {place} in line.",
             'msg_comeback' => "You're number {place} in line. Please come back to the phone, someone will answer soon.",
             'msg_armed' => "Got it. You can hang up now and we'll call you back at this number when it's your turn.",
@@ -76,7 +85,7 @@ class Profile
             'msg_cb_missed' => "We just tried to call you. We'll try again in {minutes} min, or reply 2 and we'll call right away.",
             'msg_cb_failed' => "We couldn't reach you. Your place is kept until {until}: call {number} to get back in line.",
             'msg_cb_closed' => "We couldn't reach you, so your call back is closed. Please call us again.",
-            'msg_lost' => "{brand}: we lost your call. Your place (number {place}) is kept until {until}. Call back to rejoin, or reply 1 and we'll call you when it's your turn.",
+            'msg_lost' => "{brand}: we lost your call. Your place (number {place}) is kept until {until}. Call back, or reply 1 and we'll call you at your turn. STOP to opt out.",
             'msg_cancelled' => 'Your call back is cancelled.',
             'msg_status' => "You're number {place} in line.",
             'msg_expired' => "Sorry, we couldn't call you back in time. Please call us again.",
@@ -87,7 +96,7 @@ class Profile
     /** Settings with allowed values, for checking what a form sends. */
     public static function choices()
     {
-        return ['agents' => ['none', 'loggedin', 'free']];
+        return ['agents' => ['none', 'loggedin', 'free'], 'dial_format' => ['asis', 'national', 'e164', 'digits']];
     }
 
     /** Smallest and largest value of the settings that are numbers. */

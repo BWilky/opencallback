@@ -31,6 +31,9 @@ class Texter
         if (empty($profile['texts']) || $number === '' || $number === null) {
             return false;
         }
+        if (!$this->provider || $this->store->setting('sms_from', '') === '') {
+            return false;
+        }
         if (trim($profile['text_patterns']) === '') {
             if (strpos($number, '+' . Phone::callingCode($profile['country'])) !== 0) {
                 return false;

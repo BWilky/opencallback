@@ -107,6 +107,38 @@ class Phone
     }
 
     /**
+     * A +country number written the way it is dialled from inside $country: the national form
+     * for a number of that country, otherwise with the international prefix.
+     */
+    public static function national($e164, $country)
+    {
+        list($cc, $trunk, $intl) = self::country($country);
+        $digits = self::digits($e164);
+        if (strpos($digits, $cc) === 0) {
+            return $trunk . substr($digits, strlen($cc));
+        }
+        return $intl . $digits;
+    }
+
+    /**
+     * The number to dial for a call back.
+     *
+     * @param string $digits what the caller ID or the keypad gave
+     * @param string $format asis (leave it), national, e164 (+country...), digits (country..., no plus)
+     */
+    public static function dialString($digits, $format, $country)
+    {
+        $e164 = $format === 'asis' ? '' : self::e164($digits, $country);
+        if ($e164 === '') {
+            return (string) $digits;
+        }
+        if ($format === 'national') {
+            return self::national($e164, $country);
+        }
+        return $format === 'e164' ? $e164 : substr($e164, 1);
+    }
+
+    /**
      * Does $number fit an Asterisk dial pattern? X is 0-9, Z is 1-9, N is 2-9, [..] is a set,
      * "." is one or more of anything, "!" is none or more. A leading underscore is allowed.
      */

@@ -110,7 +110,9 @@ that opted out.
 | Give up after | Close a call back that could not be made in this time, and say so by text |
 | Name prefix for agents | Marks returned callers on the agent's phone, like `CB:` |
 | Time zone | For call back hours and times in texts |
+| Number format | How the number is written when dialled: as it arrived, national, or with the country code |
 | Dial through | The dialplan context call backs are dialled in |
+| More recordings | Every other prompt the menus speak, so they can be in your own words or language |
 | Texts tab | Who may be texted, when the first text goes, how far apart, the "come back" place, the most per call |
 | Lost calls tab | Whether to keep the place, for how long, after how much waiting, and how often |
 | Messages tab | The wording of every text |
@@ -118,6 +120,24 @@ that opted out.
 One thing the commercial module has that this one does not: *Handle Queue Announcements*, where its
 service reads out positions itself so that they count callers waiting for a call back. Here the
 queue's own announcements are untouched; the texts give the true place.
+
+## Keeping call backs safe
+
+A call back makes your phone system dial a number a caller gave it. To keep that from being abused:
+
+- Set **Dial Matches** to the kinds of numbers you are willing to call (for example `NXXNXXXXXX` and
+  `1NXXNXXXXXX`), or switch **Force CID** on so only the number the caller rang from is used.
+- Call backs go out through your normal outbound routes, so numbers those routes refuse stay
+  refused. Routes that ask for a PIN cannot be used for call backs.
+- **Most call backs waiting** caps how many can pile up.
+
+FreePBX shows an "unsigned module" notice for modules that Sangoma has not signed, this one
+included. It is information, not an error.
+
+## Other languages
+
+The built-in prompts are in English. Each one can be replaced with one of your System Recordings on
+the profile's Recordings tab, and every text can be rewritten on its Messages tab.
 
 ## How a caller's place is kept
 
@@ -167,6 +187,9 @@ fwconsole ma uninstall opencallback
 ```
 
 This stops the service and removes its tables. Take the profile out of your IVRs and queues first.
+
+FreePBX's Backup & Restore keeps the profiles, their queues and the settings (the text provider's
+sign-in included). Call history is not backed up.
 
 ## Development
 

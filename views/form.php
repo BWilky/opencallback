@@ -92,6 +92,7 @@ $messages = [
 		echo ocb_row('agents', _('Agents needed'), _('What must be true of the queue\'s agents before a call back is made. "Logged in" stops calls into an empty office.'), ocb_select('agents', ['loggedin' => _('At least one agent logged in'), 'free' => _('At least one agent free right now'), 'none' => _('Do not look at agents')], $p['agents']));
 		echo ocb_row('max_hold_minutes', _('Give up after'), _('A call back that could not be made in this time is closed, and the caller is told by text. 0 never gives up.'), ocb_number('max_hold_minutes', $p['max_hold_minutes'], 0, 10080, _('minutes')));
 		echo ocb_row('cid_prefix', _('Name prefix for agents'), _('Put in front of the caller\'s name when they return from a call back, so agents can tell.'), ocb_text('cid_prefix', $p['cid_prefix'], 'maxlength="20"'));
+		echo ocb_row('dial_format', _('Number format'), _('How the number is written when it is dialled. "As it arrived" suits most systems. Choose another if your outbound routes expect one form.'), ocb_select('dial_format', ['asis' => _('As it arrived'), 'national' => _('National (no country code)'), 'e164' => _('With + and country code'), 'digits' => _('Country code, no +')], $p['dial_format']));
 		echo ocb_row('dial_context', _('Dial through'), _('The dialplan context call backs are dialled in. from-internal uses your outbound routes.'), ocb_text('dial_context', $p['dial_context'], 'maxlength="60"'));
 		?>
 	</div>
@@ -105,6 +106,15 @@ $messages = [
 		echo ocb_row('prompt_callback', _('Callback Prompt'), _('Played when the caller picks up the call back. The recorded name follows it, if there is one.'), ocb_select('prompt_callback', $recordings, $p['prompt_callback']));
 		echo ocb_row('prompt_accept', _('Accept Prompt'), _('Asks the caller to press 1 to be connected, or 2 if they no longer need the call.'), ocb_select('prompt_accept', $recordings, $p['prompt_accept']));
 		echo ocb_row('announcement', _('Announcement'), _('Played after they press 1, before they join the queue.'), ocb_select('announcement', $recordings, $p['announcement']));
+		echo ocb_section(_('More recordings'));
+		echo ocb_row('prompt_callat', _('"We will call you back at"'), _('Played before the number is read out.'), ocb_select('prompt_callat', $recordings, $p['prompt_callat']));
+		echo ocb_row('prompt_confirm', _('Confirm or change'), _('"To confirm, press 1. To enter a different number, press 2. To go back to waiting on the line, press star."'), ocb_select('prompt_confirm', $recordings, $p['prompt_confirm']));
+		echo ocb_row('prompt_confirm_only', _('Confirm (Force CID)'), _('"To confirm, press 1. To go back to waiting on the line, press star."'), ocb_select('prompt_confirm_only', $recordings, $p['prompt_confirm_only']));
+		echo ocb_row('prompt_invalid', _('Number not allowed'), _('Played when the number keyed in cannot be called back.'), ocb_select('prompt_invalid', $recordings, $p['prompt_invalid']));
+		echo ocb_row('prompt_unavailable', _('Call backs not available'), _('Played when a call back cannot be offered; the caller then goes back to the line.'), ocb_select('prompt_unavailable', $recordings, $p['prompt_unavailable']));
+		echo ocb_row('prompt_returning', _('Returning to the line'), _('Played when the caller goes back to the queue from the menu.'), ocb_select('prompt_returning', $recordings, $p['prompt_returning']));
+		echo ocb_row('prompt_cancelled', _('Call back cancelled'), _('Played when the caller presses 2 on being called back.'), ocb_select('prompt_cancelled', $recordings, $p['prompt_cancelled']));
+		echo ocb_row('prompt_welcome', _('Welcome back recording'), _('Played to a caller who rings in again and gets their place back.'), ocb_select('prompt_welcome', $recordings, $p['prompt_welcome']));
 		echo ocb_row('welcome_back', _('Welcome back'), _('Tell a caller who rings in again that their place was kept.'), ocb_yesno('welcome_back', $p['welcome_back']));
 		?>
 	</div>

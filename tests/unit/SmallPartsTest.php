@@ -102,3 +102,18 @@ test('a caller ID setting is split into its name and number', function () {
     eq(['Acme', ''], $split('Acme'));
     eq(['', ''], $split(''));
 });
+
+test('the starting messages each fit in one text with ordinary values', function () {
+    $values = ['place' => 12, 'brand' => 'Acme Dental Clinic', 'number' => '604-555-0100', 'until' => '12:45 PM', 'minutes' => 15];
+    foreach (FreePBX\modules\Opencallback\Profile::messages() as $key => $message) {
+        $text = Template::render($message, $values);
+        ok(strlen($text) <= 160, $key . ' is ' . strlen($text) . ' characters: ' . $text);
+        ok(!preg_match('/[^\x20-\x7e]/', $text), $key . ' uses only plain characters, so it is not sent as a costlier long-form text');
+    }
+});
+
+test('texts nobody asked for say how to stop them', function () {
+    $m = FreePBX\modules\Opencallback\Profile::messages();
+    contains('STOP', $m['msg_first']);
+    contains('STOP', $m['msg_lost']);
+});

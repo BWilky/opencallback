@@ -168,3 +168,29 @@ test('sent texts are kept in the log with the call they belong to', function () 
     eq('first', $rows[0]['kind']);
     eq('sent', $rows[0]['status']);
 });
+
+test('when one number is in line twice, only the call nearer the front is texted', function () {
+    $h = new Harness(['comeback_place' => 1]);
+    $h->join('6045550001');
+    $h->join('6045550009');
+    $h->join('6045550003');
+    $h->join('6045550009');
+    $h->tick(300);
+    $t = $h->texts('+16045550009');
+    eq(1, count($t));
+    contains('number 2', $t[0]);
+});
+
+test('someone who rings again soon is not texted again until the gap has passed', function () {
+    $h = new Harness(['comeback_place' => 1, 'first_after' => 60, 'min_gap' => 900, 'rescue' => 0]);
+    $h->join('6045550001');
+    $first = $h->join('6045550002');
+    $h->tick(60);
+    eq(1, count($h->texts('+16045550002')));
+    $h->hangup($first);
+    $h->join('6045550002');
+    $h->tick(120);
+    eq(1, count($h->texts('+16045550002')), 'the wait has passed but the gap has not');
+    $h->tick(800);
+    eq(2, count($h->texts('+16045550002')));
+});

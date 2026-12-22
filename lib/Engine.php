@@ -128,24 +128,8 @@ class Engine extends Calls
         if (!in_array($call['state'], ['waiting', 'requeued'], true) && !$justLeft) {
             return;
         }
-        $now = $this->clock->now();
         $profile = $this->profileFor($call);
-        if ($call['armed'] && $profile) {
-            $this->hold($call, $profile, 'sms');
-            return;
-        }
-        $savable = $profile && $profile['rescue']
-            && $now - $call['joined_at'] >= $profile['rescue_min_wait']
-            && $call['rescues'] < $profile['max_rescues']
-            && ($profile['rescue_rejoin'] || $this->texter->canText($profile, $call['number']));
-        if (!$savable) {
-            $this->close($call, 'abandoned', 'hung up while waiting');
-            return;
-        }
-        $this->store->updateCall($call['id'], ['state' => 'lost', 'lost_reason' => 'hangup', 'lost_at' => $now,
-            'hold_until' => $now + $profile['rescue_minutes'] * 60, 'rescues' => $call['rescues'] + 1,
-            'lost_text_sent' => 0, 'ended_at' => null, 'result' => null, 'reason' => null]);
-        $this->store->event($call['id'], 'lost', 'hung up while waiting; place kept for ' . $profile['rescue_minutes'] . ' min');
+        $this->dropped($call, $profile, $profile ? $this->texter->canText($profile, $call['number']) : false);
     }
 
     public function onAgentConnect($queue, $uniqueid, $agent = '')
@@ -274,10 +258,14 @@ class Engine extends Calls
             }
         }
         $started = 0;
+        $numbersAhead = [];
         foreach ($line->order() as $id) {
             $e = $byId[$id];
             $c = $e['call'];
             $place = $line->place($id);
+            // One number in line twice: only the call nearer the front gets place-in-line texts.
+            $c['twice'] = $c['number'] !== '' && isset($numbersAhead[$c['number']]);
+            $numbersAhead[$c['number']] = true;
             if ($c['position'] !== $place) {
                 $this->store->setPosition($id, $place, $c['first_position'] === null);
                 $c['position'] = $place;
@@ -339,7 +327,7 @@ class Engine extends Calls
             $this->startCall($c, $p, $place, $now);
             return true;
         }
-        if (!$c['no_texts'] && TextRules::saved($c, $place, $p, $now)) {
+        if (!$c['no_texts'] && empty($c['twice']) && TextRules::saved($c, $place, $p, $now)) {
             $this->textCounted($c, $p, 'cb_moving', $place, $now);
         }
         return false;
@@ -350,12 +338,13 @@ class Engine extends Calls
         $attempt = $c['attempts'] + 1;
         $this->store->updateCall($c['id'], ['state' => 'calling', 'attempts' => $attempt, 'call_started_at' => $now,
             'answered_at' => null, 'call_now' => 0, 'next_attempt_at' => null, 'notify' => null]);
-        $this->store->event($c['id'], 'calling', 'try ' . $attempt . ', dialling ' . $p['numprepend'] . $c['dial']);
+        $dial = $p['numprepend'] . Phone::dialString($c['dial'], $p['dial_format'], $p['country']);
+        $this->store->event($c['id'], 'calling', 'try ' . $attempt . ', dialling ' . $dial);
         if (!$c['no_texts']) {
             $this->text($c, $p, 'cb_calling', ['place' => $place]);
         }
         $ok = $this->pbx->originate([
-            'session' => $c['id'], 'attempt' => $attempt, 'dial' => $p['numprepend'] . $c['dial'], 'cid' => $p['cid'],
+            'session' => $c['id'], 'attempt' => $attempt, 'dial' => $dial, 'cid' => $p['cid'],
             'timeout' => $p['timeout'], 'context' => $p['dial_context'], 'queue' => $c['queue'],
         ]);
         if (!$ok) {
@@ -382,10 +371,14 @@ class Engine extends Calls
     /** Place-in-line texts for a caller waiting on the phone. */
     private function holdTexts(array $c, array $p, $place, $now)
     {
-        if (!$p['texts'] || !$p['hold_texts'] || $c['no_texts'] || ($this->textRetry[$c['id']] ?? 0) > $now) {
+        if (!$p['texts'] || !$p['hold_texts'] || $c['no_texts'] || !empty($c['twice']) || ($this->textRetry[$c['id']] ?? 0) > $now) {
             return;
         }
         $kind = TextRules::onHold($c, $place, $p, $now);
+        // Someone who rang again a moment ago was texted on their last call: keep to the gap.
+        if ($kind === 'first' && $now - $this->store->lastTextTo($c['number']) < $p['min_gap']) {
+            return;
+        }
         if ($kind) {
             $this->textCounted($c, $p, $kind, $place, $now);
         }

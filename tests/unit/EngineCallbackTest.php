@@ -442,3 +442,46 @@ test('a call back cannot be saved when there is no queue to come back to', funct
     ok(!$r['ok']);
     eq('noqueue', $r['reason']);
 });
+
+test('the number is dialled in the format the profile asks for', function () {
+    $h = new Harness(['dial_format' => 'e164', 'numprepend' => '']);
+    $a = $h->join('6045550001');
+    $h->tick(5);
+    $h->requestCallback($a);
+    $h->tick(1);
+    eq('+16045550001', $h->pbx->last()['dial']);
+
+    $h = new Harness(['dial_format' => 'national', 'numprepend' => '9']);
+    $a = $h->join('+16045550001');
+    $h->tick(5);
+    $h->requestCallback($a);
+    $h->tick(1);
+    eq('96045550001', $h->pbx->last()['dial']);
+});
+
+test('a caller who hangs up in the call back menu keeps their place like any lost caller', function () {
+    $h = new Harness();
+    $h->agents(0, 1);
+    $a = $h->join('6045550001');
+    $b = $h->join('6045550002');
+    $h->tick(60);
+    $h->pressKey($b);
+    $r = $h->flow->requestInit($b, $h->profileId, '400', 0, '6045550002', '');
+    $h->flow->menuHangup($r['session']);
+    $s = $h->store->call($r['session']);
+    eq('lost', $s['state']);
+    eq('hangup', $s['lost_reason']);
+    $h->tick(10);
+    contains('lost your call', $h->lastText('+16045550002'));
+});
+
+test('hanging up in the menu after saving a call back changes nothing', function () {
+    $h = new Harness();
+    $h->agents(0, 1);
+    $a = $h->join('6045550001');
+    $b = $h->join('6045550002');
+    $h->tick(60);
+    $r = $h->requestCallback($b);
+    $h->flow->menuHangup($r['session']);
+    eq('held', $h->store->call($r['session'])['state']);
+});

@@ -268,6 +268,30 @@ $scenarios['webhook: a text posted by the provider is taken in, with the right t
     }
 };
 
+$scenarios['silent: picking up without pressing a key counts as a failed try'] = function () {
+    rig_global('OCBT_ANSWER', 'silent');
+    rig_agent('add', '7001');
+    rig_call('6045550001', '400', 6, menuKeys('1'), 8);
+    $c = waitFor(function () {
+        $c = callOf('6045550001');
+        return ($c && $c['state'] === 'held' && (int) $c['attempts'] === 1) ? $c : null;
+    }, 110, 'the try ended without a key press and another is planned');
+    $e = row("SELECT detail FROM opencallback_events WHERE call_id = ? AND event = 'try-failed'", [$c['id']]);
+    check($e && strpos($e['detail'], 'no key pressed') !== false, 'the reason is recorded: ' . ($e['detail'] ?? ''));
+};
+
+$scenarios['hangup in menu: hanging up in the call back menu keeps the place'] = function () {
+    rig_agent('add', '7001');
+    rig_call('6045550001', '400', 300);
+    sleep(1);
+    rig_call('6045550002', '400', 8, '1', 4);
+    $c = waitState('6045550002', 'lost', 30);
+    check((int) $c['position'] === 2, 'their place, number 2, is kept');
+    waitFor(function () {
+        return textOf('6045550002', 'lost');
+    }, 10, 'they were told by text');
+};
+
 $scenarios['full: with the most call backs already waiting, the caller is sent back to their place'] = function () {
     $db = $GLOBALS['db'];
     $store = \FreePBX::Opencallback()->store();

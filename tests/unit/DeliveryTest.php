@@ -102,3 +102,19 @@ test('the count of texts tells those that went out from those that did not', fun
     $texter->checkDeliveries();
     eq(['sent' => 2, 'failed' => 2], $h->store->textCounts($start));
 });
+
+test('with no text provider set up, nothing is tried and nothing is logged as failed', function () {
+    $h = new Harness();
+    $texter = new Texter($h->store, null, $h->clock);
+    $p = $h->store->profile($h->profileId);
+    ok(!$texter->canText($p, '+16045550001'));
+    ok(!$texter->send($p, null, '+16045550001', 'status', ['place' => 2]));
+    eq([], $h->store->recentTexts());
+});
+
+test('with no number to send from, nothing is tried', function () {
+    $h = new Harness();
+    $h->store->setSetting('sms_from', '');
+    $texter = new Texter($h->store, $h->sms, $h->clock);
+    ok(!$texter->canText($h->store->profile($h->profileId), '+16045550001'));
+});

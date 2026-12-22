@@ -478,16 +478,14 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         }
         $store = $this->store();
         $profiles = $store->profiles();
-        $queues = array_keys($store->queueLinks());
+        // queue => profile: linked queues, and queues that profiles send returning callers to.
+        $queues = $store->queueLinks();
         foreach ($profiles as $p) {
-            if ($p['cbqueue'] !== '') {
-                $queues[] = $p['cbqueue'];
+            if ($p['cbqueue'] !== '' && !isset($queues[$p['cbqueue']])) {
+                $queues[$p['cbqueue']] = $p['id'];
             }
         }
-        $known = $this->queues();
-        $queues = array_values(array_unique(array_filter(array_map('strval', $queues), function ($q) use ($known) {
-            return isset($known[$q]);
-        })));
+        $queues = array_intersect_key($queues, $this->queues());
         Dialplan::generate($ext, $profiles, $queues, function ($id) {
             return function_exists('recordings_get_file') ? (string) recordings_get_file($id) : '';
         });
