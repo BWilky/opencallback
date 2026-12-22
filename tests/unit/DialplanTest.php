@@ -13,7 +13,7 @@ class FakeExtCommand
     }
 }
 foreach (['noop', 'set', 'goto', 'gotoif', 'gosub', 'agi', 'answer', 'playback', 'saydigits', 'read', 'record', 'hangup',
-    'return', 'execif'] as $app) {
+    'return', 'execif', 'chanspy', 'saynumber', 'wait'] as $app) {
     if (!class_exists('ext_' . $app)) {
         eval('class ext_' . $app . ' extends FakeExtCommand {}');
     }
@@ -165,4 +165,24 @@ test('each step forgets the last answer before asking the script again', functio
 test('a caller is put back in their queue even when the script could not run', function () {
     $ext = dialplanFor([testProfile(3)]);
     ok($ext->has('ocb-request,back,,ext_goto(1|${QUEUENUM}|ext-queues)'));
+});
+
+test('the two ends that speak a place into a waiting caller\'s ear are written', function () {
+    $ext = dialplanFor([testProfile(1)]);
+    ok($ext->has('ocb-spy,_X!,,ext_chanspy(${OCB_SPY}|qWES)'), 'the listening end whispers to the one caller and ends with them');
+    ok($ext->has('ocb-say,_X!,,ext_saynumber(${EXTEN})'), 'the speaking end says the place it was given');
+    foreach (['queue-thereare', 'queue-callswaiting', 'queue-youarenext', 'queue-thankyou'] as $file) {
+        ok($ext->has('ocb-say,_X!,') && $ext->has('ext_playback(' . $file . ')'), "the queue's own recording $file is used");
+    }
+});
+
+test('the speaking ends stay out of the call history', function () {
+    $ext = dialplanFor([testProfile(1)]);
+    ok($ext->has('ocb-spy,_X!,,ext_set(CDR_PROP(disable)|1)'));
+    ok($ext->has('ocb-say,_X!,,ext_set(CDR_PROP(disable)|1)'));
+});
+
+test('the speaking end uses the caller\'s language', function () {
+    $ext = dialplanFor([testProfile(1)]);
+    ok($ext->has('ocb-say,_X!,,ext_execif($["${OCB_LANG}" != ""]|Set|CHANNEL(language)=${OCB_LANG})'));
 });

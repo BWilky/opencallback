@@ -70,8 +70,15 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         }
         $this->giveToAsterisk($dir);
         $this->freepbx->Job->addClass('opencallback', 'watchdog', 'FreePBX\modules\Opencallback\Job', '* * * * *');
-        if (function_exists('out')) {
-            out(_('Open Queue Callback is installed. Start its service with: fwconsole opencallback start'));
+        if ($this->daemonPid()) {
+            // An upgrade puts new code under a running service: start it afresh so it runs that code.
+            $this->stopDaemon();
+            $this->startDaemon();
+            if (function_exists('out')) {
+                out(_('Open Queue Callback is installed and its service was restarted.'));
+            }
+        } elseif (function_exists('out')) {
+            out(_('Open Queue Callback is installed. Its service starts within a minute, or at once with: fwconsole opencallback start'));
         }
     }
 
@@ -126,6 +133,38 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         try {
             foreach ($this->freepbx->Queues->listQueues(true) as $q) {
                 $out[(string) $q[0]] = (string) $q[1];
+            }
+        } catch (\Exception $e) {
+        }
+        return $out;
+    }
+
+    /**
+     * Of these queues, the ones FreePBX has announcing positions itself. With the module saying
+     * the place too, their callers would hear two different numbers.
+     *
+     * @return string[] queue numbers
+     */
+    public function queuesAnnouncingPosition(array $queues)
+    {
+        $out = [];
+        if (!$queues) {
+            return $out;
+        }
+        try {
+            $marks = implode(',', array_fill(0, count($queues), '?'));
+            $st = $this->freepbx->Database->prepare("SELECT id, keyword, data FROM queues_details"
+                . " WHERE keyword IN ('announce-position', 'announce-frequency') AND id IN ($marks)");
+            $st->execute(array_map('strval', array_values($queues)));
+            $set = [];
+            foreach ($st->fetchAll(\PDO::FETCH_ASSOC) as $r) {
+                $set[$r['id']][$r['keyword']] = $r['data'];
+            }
+            foreach ($set as $id => $q) {
+                $says = in_array(strtolower((string) ($q['announce-position'] ?? 'no')), ['yes', 'limit', 'more'], true);
+                if ($says && (int) ($q['announce-frequency'] ?? 0) > 0) {
+                    $out[] = (string) $id;
+                }
             }
         } catch (\Exception $e) {
         }

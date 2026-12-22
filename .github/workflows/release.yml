@@ -31,7 +31,7 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Build the package
-        run: dev/package.sh
+        run: sh dev/package.sh
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v v="${{ steps.version.outputs.version }}" '

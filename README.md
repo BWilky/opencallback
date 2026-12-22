@@ -11,6 +11,8 @@ A free FreePBX module that lets callers leave a queue without losing their place
   **1** gets them a call back when it is their turn; replying **2** gets them a call right away.
 - **Call back by text.** A caller on the line can reply **1** to a place-in-line text, hang up, and
   be called back.
+- **The true place, spoken.** Callers on hold can be told their place in line counting the saved
+  places ahead of them, which the queue's own announcement leaves out.
 
 It does what the commercial Queue Callback (part of Queues Pro) does, with the same settings under
 the same names, and adds the texts, the lost-call saving and a few more settings. It is not based on
@@ -95,6 +97,29 @@ What callers can reply:
 STOP and START are handled by the provider; the module follows along and stops texting a number
 that opted out.
 
+### Saying the true place in line
+
+The queue's own "you are caller number 3" counts only the callers on the line. With saved places
+ahead, that number is too low. The module can say the true place instead:
+
+1. In the profile, on the **Spoken place** tab, switch **Say their place in line** on and choose
+   when it is first said and how often after that.
+2. In each of the profile's queues, under Caller Announcements, set **Announce Position** to *No*,
+   or callers hear two different numbers. The profile warns you if a queue still has it on.
+
+Callers hear the same words as before, from the queue's own recordings and in their language. They
+stay in the queue the whole time. Things to know:
+
+- The hold music keeps playing under the voice; it does not pause as it does for the queue's own
+  announcement.
+- It is held back for a moment when the queue's repeating announcement (the call back offer) is
+  about to play, and cut short the moment an agent answers.
+- Each time, a short-lived pair of internal channels (`Local/...@ocb-spy`) does the speaking. They
+  are kept out of the call history (CDR). They do appear in channel event logging (CEL) and in
+  anything that lists live channels.
+- The queue has to play something to its callers for the voice to ride on. Hold music does, and so
+  does a silent music class. Queues set to ring instead of playing music have not been tried.
+
 ## Settings
 
 ### The same as the commercial module
@@ -126,6 +151,7 @@ that opted out.
 | Number format | How the number is written when dialled: as it arrived, national, or with the country code |
 | Dial through | The dialplan context call backs are dialled in |
 | More recordings | Every other prompt the menus speak, so they can be in your own words or language |
+| Spoken place tab | Whether callers on the line are told their true place, when first, and how often |
 | Texts tab | Who may be texted, when the first text goes, how far apart, the "come back" place, the most per call |
 | Lost calls tab | Whether to keep the place, for how long, after how much waiting, and how often |
 | Messages tab | The wording of every text |
@@ -133,8 +159,9 @@ that opted out.
 Two things work differently from the commercial module:
 
 - It has *Handle Queue Announcements*, where its service reads out positions itself so that they
-  count callers waiting for a call back. Here the queue's own announcements are untouched; the texts
-  give the true place.
+  count callers waiting for a call back. Here that is **Say their place in line**: the module says
+  the true place into the caller's ear while they stay in the queue, so the hold music carries on
+  under the voice instead of pausing. The queue's own hold-time announcement is untouched.
 - Its call back hours follow the time zone of the number being called. Here they follow the time
   zone you set (the profile's, or the one in Settings).
 

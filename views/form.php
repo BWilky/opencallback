@@ -24,8 +24,16 @@ foreach ($queues as $num => $qname) {
 if ($queueBoxes === '') {
     $queueBoxes = '<p class="form-control-static">' . _('There are no queues yet.') . '</p>';
 }
-$tabs = ['general' => _('General'), 'callback' => _('Call back'), 'recordings' => _('Recordings'), 'texts' => _('Texts'),
-    'lost' => _('Lost calls'), 'messages' => _('Messages')];
+$tabs = ['general' => _('General'), 'callback' => _('Call back'), 'recordings' => _('Recordings'), 'place' => _('Spoken place'),
+    'texts' => _('Texts'), 'lost' => _('Lost calls'), 'messages' => _('Messages')];
+// This profile's queues that also announce positions themselves.
+$mine = [];
+foreach ($links as $num => $cbid) {
+    if ($p['id'] !== '' && $cbid === (int) $p['id']) {
+        $mine[] = (string) $num;
+    }
+}
+$sayClash = $p['say_place'] ? $ocb->queuesAnnouncingPosition($mine) : [];
 $messages = [
     'msg_first' => [_('First text, on the line'), _('Sent to a caller waiting on the phone once they have waited the time set under Texts.')],
     'msg_moving' => [_('Moving up, on the line'), _('Sent as a waiting caller moves up.')],
@@ -116,6 +124,17 @@ $messages = [
 		echo ocb_row('prompt_cancelled', _('Call back cancelled'), _('Played when the caller presses 2 on being called back.'), ocb_select('prompt_cancelled', $recordings, $p['prompt_cancelled']));
 		echo ocb_row('prompt_welcome', _('Welcome back recording'), _('Played to a caller who rings in again and gets their place back.'), ocb_select('prompt_welcome', $recordings, $p['prompt_welcome']));
 		echo ocb_row('welcome_back', _('Welcome back'), _('Tell a caller who rings in again that their place was kept.'), ocb_yesno('welcome_back', $p['welcome_back']));
+		?>
+	</div>
+	<div role="tabpanel" id="ocb-place" class="tab-pane">
+		<?php
+		echo '<p class="ocb-note">' . _('The queue\'s own "you are caller number ..." only counts callers on the line, so with saved places ahead it gives too low a number. Here the module says the true place instead, in the same words. The caller stays in the queue, and the hold music keeps playing under the voice.') . '</p>';
+		if ($sayClash) {
+			echo '<div class="alert alert-warning" id="ocb-say-clash">' . sprintf(_('These queues also announce positions themselves, so their callers would hear two different numbers: %s. Switch it off in each of them: Applications > Queues > Caller Announcements > Announce Position.'), ocb_e(implode(', ', $sayClash))) . '</div>';
+		}
+		echo ocb_row('say_place', _('Say their place in line'), _('Tell callers waiting on the line their true place, counting saved places. When you switch this on, switch the queue\'s own Announce Position off.'), ocb_yesno('say_place', $p['say_place']));
+		echo ocb_row('say_first_after', _('First time after'), _('How long someone waits before they are first told their place.'), ocb_number('say_first_after', $p['say_first_after'], 0, 3600, _('seconds')));
+		echo ocb_row('say_every', _('Then every'), _('How often it is said again. It is held back for a moment when the queue\'s own repeating announcement, such as the call back offer, is about to play.'), ocb_number('say_every', $p['say_every'], 20, 3600, _('seconds')));
 		?>
 	</div>
 	<div role="tabpanel" id="ocb-texts" class="tab-pane">

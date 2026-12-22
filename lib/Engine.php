@@ -31,6 +31,10 @@ class Engine extends Calls
     /** uniqueid => true for callers known to have a live record */
     private $known = [];
     private $profileCache = [];
+    /** call id => when their place was last spoken to them, until they leave the line */
+    private $saying = [];
+    /** queue => [seconds between the queue's own repeating announcements, when that was looked up] */
+    private $queueEvery = [];
 
     public function __construct(Store $store, PbxInterface $pbx, Texter $texter, ClockInterface $clock, ?callable $logger = null)
     {
@@ -51,6 +55,7 @@ class Engine extends Calls
     public function reload()
     {
         $this->profileCache = [];
+        $this->queueEvery = [];
     }
 
     public function profileFor(array $call)
@@ -117,6 +122,9 @@ class Engine extends Calls
         $this->dropFromOrder((string) $queue, $uniqueid);
         unset($this->known[$uniqueid]);
         $call = $this->store->callByLive($uniqueid);
+        if ($call) {
+            $this->hush($call['id']);
+        }
         if ($call && in_array($call['state'], ['waiting', 'requeued'], true)) {
             // Usually a key press to a menu. If an agent answered, or they hung up, that news follows or came first.
             $this->close($call, 'exited', 'left the queue');
@@ -144,6 +152,9 @@ class Engine extends Calls
         $this->dropFromOrder((string) $queue, $uniqueid);
         unset($this->known[$uniqueid]);
         $call = $this->store->callByLive($uniqueid);
+        if ($call) {
+            $this->hush($call['id']);
+        }
         if ($call && in_array($call['state'], ['waiting', 'requeued', 'exited'], true)) {
             $this->store->updateCall($call['id'], ['state' => 'done', 'result' => 'answered', 'reason' => null,
                 'agent' => substr((string) $agent, 0, 80), 'ended_at' => $this->clock->now(), 'armed' => 0, 'notify' => null]);
@@ -180,10 +191,12 @@ class Engine extends Calls
         $queue = (string) $queue;
         $now = $this->clock->now();
         $order = [];
+        $live = [];
         foreach ($callers as $c) {
             $order[$c['uniqueid']] = (int) $c['position'];
+            $live[$c['uniqueid']] = ['channel' => (string) ($c['channel'] ?? ''), 'since' => $now - (int) ($c['wait'] ?? 0)];
         }
-        $this->queues[$queue] = ['order' => $order, 'members' => $members, 'at' => $now];
+        $this->queues[$queue] = ['order' => $order, 'members' => $members, 'at' => $now, 'live' => $live];
         foreach ($callers as $c) {
             $priority = (int) ($c['priority'] ?? 0);
             if (empty($this->known[$c['uniqueid']])) {
@@ -276,6 +289,7 @@ class Engine extends Calls
                     // Only on a current picture: someone answered since must not get a text.
                     if ($p && $fresh) {
                         $this->holdTexts($c, $p, $place, $now);
+                        $this->sayPlace($c, $p, $place, $snap['live'][$c['live_uniqueid']] ?? null, $now);
                     }
                 } elseif ($fresh && $now - max($this->seen[$id] ?? 0, $c['updated_at']) > self::VANISH_SECONDS) {
                     unset($this->known[$c['live_uniqueid']]);
@@ -416,6 +430,48 @@ class Engine extends Calls
         if ($kind) {
             $this->textCounted($c, $p, $kind, $place, $now);
         }
+    }
+
+    /**
+     * Tell a caller on the line their place, if their profile asks for it and it is time.
+     *
+     * @param array|null $live the caller as the queue last showed them: channel, since (on the line since)
+     */
+    private function sayPlace(array $c, array $p, $place, $live, $now)
+    {
+        if (!$p['say_place'] || !$live || $live['channel'] === '') {
+            return;
+        }
+        if (!SayRules::due($c['said_at'], $live['since'], $p, $now, $this->queueEvery($c['queue'], $now))) {
+            return;
+        }
+        if ($this->pbx->say($c['id'], $live['channel'], $place)) {
+            $this->saying[$c['id']] = $now;
+            $this->store->updateCall($c['id'], ['said_at' => $now]);
+            $this->store->event($c['id'], 'said', 'place ' . $place);
+        }
+    }
+
+    /** Stop a place that may still be playing: the caller is no longer just waiting. */
+    private function hush($callId)
+    {
+        if (!isset($this->saying[$callId])) {
+            return;
+        }
+        $saidAt = $this->saying[$callId];
+        unset($this->saying[$callId]);
+        if ($this->clock->now() - $saidAt <= SayRules::LENGTH + 3) {
+            $this->pbx->stopSaying($callId);
+        }
+    }
+
+    /** How often the queue repeats its own announcement, looked up once a minute. */
+    private function queueEvery($queue, $now)
+    {
+        if (!isset($this->queueEvery[$queue]) || $now - $this->queueEvery[$queue][1] >= 60) {
+            $this->queueEvery[$queue] = [$this->store->queueAnnounceEvery($queue), $now];
+        }
+        return $this->queueEvery[$queue][0];
     }
 
     /** Send a text that counts toward the call's limit and gap. */

@@ -2,7 +2,7 @@
 	<rawname>opencallback</rawname>
 	<repo>unsupported</repo>
 	<name>Open Queue Callback</name>
-	<version>0.9.0</version>
+	<version>0.10.0</version>
 	<publisher>Open Queue Callback contributors</publisher>
 	<license>GPLv3+</license>
 	<licenselink>https://www.gnu.org/licenses/gpl-3.0.txt</licenselink>
@@ -12,6 +12,7 @@
 	</description>
 	<info>https://github.com/BWilky/opencallback</info>
 	<changelog>
+		*0.10.0* Callers on hold can be told their true place in line, counting saved places
 		*0.9.0* First release
 	</changelog>
 	<menuitems>
@@ -100,6 +101,7 @@
 			<field name="first_text_sent" type="integer" default="0"/>
 			<field name="comeback_sent" type="integer" default="0"/>
 			<field name="no_texts" type="integer" default="0"/>
+			<field name="said_at" type="integer" notnull="false"/>
 			<field name="notify" type="string" length="12" notnull="false"/>
 			<field name="recname" type="string" length="160" notnull="false"/>
 			<field name="ended_at" type="integer" notnull="false"/>

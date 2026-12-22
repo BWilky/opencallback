@@ -22,6 +22,9 @@ $guide = 'https://github.com/BWilky/opencallback/blob/main/docs/GUIDE.md';
 		<li><?php echo _('<b>Profile &gt; Messages.</b> Change the wording of any text.') ?></li>
 	</ol>
 
+	<h3><?php echo _('Say their place in line') ?></h3>
+	<p><?php echo _('The queue\'s own "you are caller number 3" only counts callers on the line, not saved places. To have the true place said instead, switch on <b>Say their place in line</b> on the profile\'s Spoken place tab, and set the queue\'s own <b>Announce Position</b> to No. The hold music keeps playing under the voice.') ?></p>
+
 	<h3><?php echo _('What callers can reply') ?></h3>
 	<table class="table table-condensed" style="max-width: 640px">
 		<tr><td><code>1</code> (C, CALL, YES)</td><td><?php echo _('Call me back when it is my turn') ?></td></tr>

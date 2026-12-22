@@ -131,3 +131,10 @@ test('call back hours that are not times fall back to the starting ones', functi
     eq('17:00', $merge(['cbendtime' => '25:00'])['cbendtime']);
     eq('08:30', $merge(['cbstarttime' => '8:30'])['cbstarttime']);
 });
+
+test('the spoken-place settings start switched off and are kept in range', function () {
+    $d = \FreePBX\modules\Opencallback\Profile::defaults();
+    eq([0, 30, 90], [$d['say_place'], $d['say_first_after'], $d['say_every']]);
+    $m = \FreePBX\modules\Opencallback\Profile::merge(['say_place' => '1', 'say_every' => '5', 'say_first_after' => '99999']);
+    eq([1, 3600, 20], [$m['say_place'], $m['say_first_after'], $m['say_every']]);
+});

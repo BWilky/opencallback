@@ -44,6 +44,27 @@ function rig_call($cid, $queue = '400', $wait = 60, $keys = '', $after = 1, $nam
     rig_ami()->read(0.3);
 }
 
+/**
+ * A caller who listens: their phone records what it hears to /tmp/ocbtest-heard-<caller id>.wav
+ * (complete once they hang up). $music is the hold music they get; "none" is silence, which makes
+ * anything spoken to them easy to measure.
+ */
+function rig_listener($cid, $queue = '400', $music = 'none')
+{
+    @unlink('/tmp/ocbtest-heard-' . $cid . '.wav');
+    rig_ami()->send(['Action' => 'Originate', 'Channel' => 'Local/' . $queue . '@ocbtest-call/n', 'Context' => 'ocbtest-listener',
+        'Exten' => 's', 'Priority' => '1', 'Async' => 'true', 'Timeout' => '30000', 'CallerID' => '"" <' . $cid . '>',
+        'Variable' => ['__OCBT_CID=' . $cid, '__OCBT_NAME=', '__VQ_MOH=' . $music]]);
+    rig_ami()->read(0.3);
+}
+
+/** How loud a stretch of a recording is (root mean square, 0 to 1). */
+function rig_loudness($file, $from, $seconds)
+{
+    $out = (string) shell_exec('sox ' . escapeshellarg($file) . ' -n trim ' . (float) $from . ' ' . (float) $seconds . ' stat 2>&1');
+    return preg_match('/RMS\s+amplitude:\s+([0-9.]+)/', $out, $m) ? (float) $m[1] : 0.0;
+}
+
 function rig_agent($what, $ext, $queue = '400')
 {
     $iface = 'Local/' . $ext . '@ocbtest-agent/n';

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.10.0
+
+- **Say their place in line.** The module can tell callers on hold their true place, counting the
+  saved places ahead of them, in the same words the queue uses. The queue's own announcement only
+  counts callers on the line. Switch it on per profile (Spoken place tab) and switch the queue's own
+  Announce Position off. The caller stays in the queue; the hold music keeps playing under the
+  voice. It is held back when the queue's repeating announcement is about to play, stops when an
+  agent answers, and stays out of the call history.
+
+Tried the same way as 0.9.0: on a FreePBX 17 / Asterisk 22 test system with simulated callers, and
+by its unit tests on PHP 7.4 and 8.2. Not yet tried on real phone lines, on FreePBX 16, or with
+queues that ring instead of playing hold music.
+
 ## 0.9.0
 
 First public release.

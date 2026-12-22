@@ -19,7 +19,7 @@ jobs:
         with:
           fetch-depth: 0   # every commit: something private removed later is still published
       - name: No keys, real numbers, addresses or private words, in the files or in any commit
-        run: dev/check-private.sh --history
+        run: bash dev/check-private.sh --history
         env:
           # Optional repository secret: words that must never appear, separated by commas.
           OCB_PRIVATE_WORDS: ${{ secrets.OCB_PRIVATE_WORDS }}
@@ -66,11 +66,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build the release package
-        run: dev/package.sh
+        run: sh dev/package.sh
       - name: Nothing private in the package itself
         run: |
           mkdir unpacked && tar -xzf build/opencallback.tar.gz -C unpacked
-          dev/check-private.sh --dir=unpacked
+          bash dev/check-private.sh --dir=unpacked
       - uses: actions/upload-artifact@v7
         with:
           name: opencallback-package

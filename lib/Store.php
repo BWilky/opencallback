@@ -12,7 +12,7 @@ class Store
     private static $intColumns = ['id', 'cbid', 'priority', 'joined_at', 'position', 'first_position',
         'requested_at', 'armed', 'call_now', 'attempts', 'next_attempt_at', 'call_started_at', 'answered_at',
         'lost_at', 'hold_until', 'rescues', 'lost_text_sent', 'texts_sent', 'last_text_at', 'last_text_place',
-        'first_text_sent', 'comeback_sent', 'no_texts', 'ended_at', 'created_at', 'updated_at', 'call_id', 'at',
+        'first_text_sent', 'comeback_sent', 'no_texts', 'said_at', 'ended_at', 'created_at', 'updated_at', 'call_id', 'at',
         'delivered', 'received_at', 'processed'];
 
     /** The longest text each column of a call takes (as in module.xml). */
@@ -228,6 +228,20 @@ class Store
         $f = self::fit(['event' => (string) $event, 'detail' => (string) $detail], ['event' => 30, 'detail' => 250]);
         $this->run('INSERT INTO opencallback_events (call_id, at, event, detail) VALUES (?, ?, ?, ?)',
             [$callId, $this->clock->now(), $f['event'], $f['detail']]);
+    }
+
+    /**
+     * How often a FreePBX queue repeats its own announcement (the break-out menu's), in seconds.
+     * 0 when it does not, or when FreePBX's queue settings are not in this database.
+     */
+    public function queueAnnounceEvery($queue)
+    {
+        try {
+            return max(0, (int) $this->run("SELECT data FROM queues_details WHERE id = ? AND keyword = 'periodic-announce-frequency'",
+                [(string) $queue])->fetchColumn());
+        } catch (\PDOException $e) {
+            return 0;
+        }
     }
 
     public function eventsForCall($callId)

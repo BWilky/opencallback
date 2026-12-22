@@ -8,6 +8,7 @@ The [README](../README.md) is the reference: every setting, every command.
 - [Set up call backs](#set-up-call-backs)
 - [Add texts](#add-texts)
 - [Lost calls](#lost-calls)
+- [Say their place in line](#say-their-place-in-line)
 - [Try it before your callers do](#try-it-before-your-callers-do)
 - [Day to day](#day-to-day)
 - [Questions](#questions)
@@ -183,6 +184,29 @@ Profile > Lost calls tab > **Keep the place of lost calls**.
 
 A kept place that nobody takes up is simply dropped when its time is up.
 
+## Say their place in line
+
+If your queue tells callers "you are caller number 3", that number comes from the queue itself, and
+the queue only counts callers who are on the line. Someone with two saved places ahead of them is
+told they are first when they are really third.
+
+The module can say the true place instead:
+
+1. Profile > **Spoken place** tab > **Say their place in line**: Yes.
+2. **First time after**: how long a caller waits before they are first told (30 seconds to begin
+   with). **Then every**: how often after that (90 seconds).
+3. In the queue: Applications > Queues > your queue > Caller Announcements > **Announce Position**:
+   No. Otherwise callers hear two different numbers. The profile shows a warning while a queue of
+   its own still has this on.
+
+Callers hear the same words as before ("you are currently caller number 3..."), and they never
+leave the queue. The one thing that is different: the hold music keeps playing under the voice
+instead of pausing for it. Ring your queue once and listen, and if the music drowns the voice,
+choose a quieter music class for the queue.
+
+It keeps out of the way of the queue's own repeating announcement (the call back offer), and it
+stops the moment an agent answers.
+
 ## Try it before your callers do
 
 1. Set the text provider to **Practice** and make a test queue with one agent: you.
@@ -219,8 +243,9 @@ the line for the next free agent. Agents never sit waiting for someone to pick u
 lost calls are kept (see above); otherwise the call back is closed. Either way they are told by
 text if texts are on.
 
-**What do the queue's own "you are caller number 3" announcements say?** They count only callers on
-the line, as before. The texts count everyone ahead, including saved places.
+**What do the queue's own "you are caller number 3" announcements say?** They count only callers
+on the line. To have the true place said, counting saved places, switch on **Say their place in
+line** (see above). The texts always give the true place.
 
 **Can I use my own recordings, or another language?** Yes: every prompt can be replaced on the
 profile's Recordings tab and every text on the Messages tab.

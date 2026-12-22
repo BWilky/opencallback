@@ -359,4 +359,42 @@ class Daemon implements PbxInterface
         $this->log('call back ' . $session . ' try ' . $call['attempt'] . ': dialling ' . $dial);
         return $id !== null;
     }
+
+    /**
+     * Speak a place into a waiting caller's ear. A short-lived pair of channels does it: one end
+     * (ocb-spy) whispers to the caller, the other (ocb-say) plays the words. The caller stays in
+     * the queue and their hold music carries on underneath.
+     */
+    public function say($callId, $channel, $place)
+    {
+        if (!$this->ami || !$this->ami->connected()) {
+            return false;
+        }
+        // The name goes into the dialplan as it is: keep to what channel names are made of.
+        $channel = preg_replace('/[^A-Za-z0-9_.@\/;:+=-]/', '', (string) $channel);
+        if ($channel === '' || (int) $place < 1) {
+            return false;
+        }
+        $id = $this->ami->send([
+            'Action' => 'Originate',
+            'ActionID' => 'ocbsay-' . (int) $callId,
+            'Channel' => 'Local/' . (int) $callId . '@ocb-spy/n',
+            'Context' => 'ocb-say',
+            'Exten' => (string) (int) $place,
+            'Priority' => '1',
+            'Timeout' => '10000',
+            'CallerID' => '"Place in line" <' . (int) $place . '>',
+            'Async' => 'true',
+            'Variable' => ['__OCB_SPY=' . $channel],
+        ]);
+        return $id !== null;
+    }
+
+    public function stopSaying($callId)
+    {
+        if ($this->ami && $this->ami->connected()) {
+            $this->ami->send(['Action' => 'Hangup', 'ActionID' => 'ocbhush-' . (int) $callId,
+                'Channel' => '/^Local\/' . (int) $callId . '@ocb-spy-/']);
+        }
+    }
 }

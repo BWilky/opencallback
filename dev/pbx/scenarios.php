@@ -288,6 +288,45 @@ $scenarios['name: a caller records their name and it is kept for the call back']
     }
 };
 
+$scenarios['spoken: a caller on hold hears their true place, counting a saved place ahead'] = function () {
+    $store = \FreePBX::Opencallback()->store();
+    $p = $store->profiles()[0];
+    $store->saveProfile($p['id'], $p['name'], ['say_place' => 1, 'say_first_after' => 12, 'say_every' => 20, 'texts' => 0] + $p);
+    $heard = '/tmp/ocbtest-heard-6045550002.wav';
+    try {
+        // Nobody is logged in, so the call back that the first caller asks for stays a saved place.
+        rig_agent('add', '7001');
+        rig_agent('pause', '7001');
+        rig_call('6045550001', '400', 6, menuKeys('1'), 8);
+        waitState('6045550001', 'held', 40);
+        rig_listener('6045550002');
+        $c = waitState('6045550002', 'waiting', 15);
+        check(strpos(rig_cli('queue show 400'), '1. ' . $c['channel']) !== false, 'the queue itself has the second caller as number 1');
+        $said = waitFor(function () use ($c) {
+            return row("SELECT * FROM opencallback_events WHERE call_id = ? AND event = 'said' ORDER BY id LIMIT 1", [$c['id']]);
+        }, 30, 'the module spoke to the caller');
+        check($said['detail'] === 'place 2', 'it said place 2, counting the saved place ahead (' . $said['detail'] . ')');
+        waitFor(function () use ($c) {
+            return (int) row("SELECT COUNT(*) n FROM opencallback_events WHERE call_id = ? AND event = 'said'", [$c['id']])['n'] >= 2;
+        }, 35, 'and said it again after the interval');
+        sleep(9);
+        check(strpos(rig_cli('queue show 400'), '1. ' . $c['channel']) !== false, 'the caller never left the queue');
+        check((int) row("SELECT COUNT(*) n FROM opencallback_events WHERE call_id = ? AND event IN ('exited', 'returned')", [$c['id']])['n'] === 0,
+            'no leaving or rejoining was recorded');
+        check(strpos(rig_cli('core show channels concise'), '@ocb-spy') === false, 'the channels that spoke are gone again');
+        rig_hangup('6045550002');
+        sleep(2);
+        // What the caller heard: quiet before, a voice while their place was being said.
+        $at = (int) $said['at'] - (int) $c['joined_at'];
+        $before = rig_loudness($heard, max(1, $at - 7), 5);
+        $during = rig_loudness($heard, $at + 1.5, 5);
+        check($during > 0.02 && $during > $before * 4, sprintf('the caller heard it (loudness %.3f while it was said, %.3f before)', $during, $before));
+    } finally {
+        $store->saveProfile($p['id'], $p['name'], $p);
+        @unlink($heard);
+    }
+};
+
 $scenarios['pages: a profile and the settings can be saved from the web pages'] = function () {
     $db = $GLOBALS['db'];
     $jar = tempnam('/tmp', 'ocb');
@@ -308,6 +347,12 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     $clean = function ($html) {
         return !preg_match('/Whoops|Fatal error|Stack trace|Warning<\/b>|Notice<\/b>|Deprecated<\/b>/i', $html);
     };
+    // A run that stopped halfway may have left its profile behind.
+    foreach (\FreePBX::Opencallback()->store()->profiles() as $old) {
+        if ($old['name'] === 'Web test') {
+            \FreePBX::Opencallback()->store()->deleteProfile($old['id']);
+        }
+    }
     $web('config.php', ['username' => 'ocbadmin', 'password' => 'ocb-test-only']);
     foreach (['display=opencallback', 'display=opencallback&view=form', 'display=opencallback&view=settings', 'display=opencallbackreport'] as $page) {
         list($code, $html) = $web('config.php?' . $page);
@@ -322,7 +367,8 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     check(strpos($html, 'view=help') !== false, 'the list of profiles has a Help button');
     list($code, $html) = $web('config.php?display=opencallback&view=form', ['display' => 'opencallback', 'view' => 'form', 'action' => 'save',
         'id' => '', 'name' => 'Web test', 'country' => 'GB', 'timeout' => '44', 'retries' => '999', 'agents' => 'free',
-        'texts' => '1', 'msg_moving' => 'Now {place}.', 'queues' => ['401'], 'cbstarttime' => '08:30', 'cbendtime' => '18:00']);
+        'texts' => '1', 'msg_moving' => 'Now {place}.', 'queues' => ['401'], 'cbstarttime' => '08:30', 'cbendtime' => '18:00',
+        'say_place' => '1', 'say_every' => '60']);
     check($code === 200 && $clean($html), 'saving a new profile works');
     $saved = null;
     foreach (\FreePBX::Opencallback()->store()->profiles() as $p) {
@@ -333,6 +379,7 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     check($saved && $saved['country'] === 'GB' && $saved['timeout'] === 44 && $saved['agents'] === 'free' && $saved['msg_moving'] === 'Now {place}.',
         'its settings were stored');
     check($saved['retries'] === 20, 'a number out of range was brought back into range (retries ' . $saved['retries'] . ')');
+    check($saved['say_place'] === 1 && $saved['say_every'] === 60, 'saying the place in line was switched on, every 60 seconds');
     check($saved['retrydelay'] === 120, 'settings that were not sent keep their starting value');
     $links = \FreePBX::Opencallback()->store()->queueLinks();
     check(isset($links['401']) && $links['401'] === $saved['id'], 'queue 401 is linked to it');
@@ -340,6 +387,18 @@ $scenarios['pages: a profile and the settings can be saved from the web pages'] 
     check($code === 200 && strpos($json, 'Web test') !== false, 'the list of profiles includes it');
     list($code, $html) = $web('config.php?display=opencallback&view=form&id=' . $saved['id']);
     check($clean($html) && strpos($html, 'value="Web test"') !== false, 'the saved profile opens for editing');
+    check(strpos($html, 'id="ocb-say-clash"') === false, 'no warning while its queue leaves the announcing to the module');
+    // The queue announcing positions itself as well would give callers two different numbers.
+    $db->query("UPDATE queues_details SET data = 'yes' WHERE id = '401' AND keyword = 'announce-position'");
+    $db->query("UPDATE queues_details SET data = '30' WHERE id = '401' AND keyword = 'announce-frequency'");
+    try {
+        list(, $html) = $web('config.php?display=opencallback&view=form&id=' . $saved['id']);
+        check($clean($html) && strpos($html, 'id="ocb-say-clash"') !== false && preg_match('/id="ocb-say-clash".{0,400}401/s', $html),
+            'the profile warns that queue 401 also announces positions itself');
+    } finally {
+        $db->query("UPDATE queues_details SET data = 'no' WHERE id = '401' AND keyword = 'announce-position'");
+        $db->query("UPDATE queues_details SET data = '0' WHERE id = '401' AND keyword = 'announce-frequency'");
+    }
     $dests = function_exists('opencallback_destinations') ? opencallback_destinations() : \FreePBX::Modules()->getDestinations();
     check(strpos(json_encode($dests), 'opencallback,' . $saved['id'] . ',1') !== false, 'it is offered as a destination');
     $web('config.php?display=opencallback&action=delete&id=' . $saved['id']);

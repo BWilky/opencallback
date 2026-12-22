@@ -49,6 +49,10 @@ class Profile
             'dial_format' => 'asis',
             'cid_prefix' => 'CB:',
             'welcome_back' => 1,
+            // Spoken place in line.
+            'say_place' => 0,
+            'say_first_after' => 30,
+            'say_every' => 90,
             // Texts.
             'texts' => 0,
             'text_patterns' => '',
@@ -105,6 +109,7 @@ class Profile
         return [
             'timeout' => [5, 300], 'retries' => [0, 20], 'retrydelay' => [10, 7200], 'maxcallbacks' => [0, 10000],
             'call_at_place' => [1, 50], 'max_hold_minutes' => [0, 10080],
+            'say_place' => [0, 1], 'say_first_after' => [0, 3600], 'say_every' => [20, 3600],
             'first_after' => [0, 7200], 'min_gap' => [30, 14400], 'min_places' => [1, 50],
             'comeback_place' => [0, 50], 'max_texts' => [1, 50],
             'rescue_min_wait' => [0, 3600], 'rescue_minutes' => [1, 720], 'rescue_delay' => [0, 600],

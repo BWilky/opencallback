@@ -87,6 +87,13 @@ exten => s,1,Answer()
  same => n,Wait(${OCBT_AFTER})
  same => n,Hangup()
 
+[ocbtest-listener]
+; a caller whose phone sends silence, as a real line does, and records what it hears
+exten => s,1,Answer()
+ same => n,MixMonitor(/tmp/ocbtest-heard-${OCBT_CID}.wav)
+ same => n,Playback(silence/10&silence/10&silence/10&silence/10&silence/10&silence/10)
+ same => n,Hangup()
+
 [ocbtest-agent]
 ; a pretend agent: answers, marks itself busy, talks for OCBT_TALK seconds
 exten => _7XXX,1,NoOp(pretend agent ${EXTEN} answering ${CALLERID(num)})

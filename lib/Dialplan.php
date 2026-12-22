@@ -7,6 +7,7 @@ namespace FreePBX\modules\Opencallback;
  *   opencallback,<profile>   the destination: a caller asks for a call back
  *   ocb-request              ... and is taken through confirming the number
  *   ocb-dial / ocb-answered  the two ends of a call back
+ *   ocb-spy / ocb-say        the two ends that tell a waiting caller their place
  *   ocb-join                 run as a call enters a linked queue: takes up a saved place
  *   ocb-prompts,<profile>    the recordings each profile uses
  */
@@ -59,6 +60,7 @@ class Dialplan
 
         self::request($ext);
         self::callback($ext);
+        self::say($ext);
         self::join($ext);
         foreach ($queues as $q => $profileId) {
             if ($ext->section_exists('ext-queues')) {
@@ -204,6 +206,36 @@ class Dialplan
         // Picked up but never pressed a key (voicemail, pocket): counts as a failed try.
         $ext->add($c, 'h', '', new \ext_execif('$["${OCB_HANDLED}" = "0" & "${OCB_SESSION}" != ""]', 'AGI',
             'opencallback.agi,hangup,${OCB_SESSION}'));
+    }
+
+    /**
+     * The two ends of the short-lived channel pair that tells a waiting caller their place
+     * (Daemon::say). ocb-spy,<call id> whispers to the caller named in OCB_SPY and ends with them;
+     * ocb-say,<place> speaks, with the queue's own recordings and in the caller's language.
+     */
+    private static function say($ext)
+    {
+        $e = '_X!';
+        $c = 'ocb-spy';
+        $ext->add($c, $e, '', new \ext_noop('Open Queue Callback: telling the caller of call ${EXTEN} their place'));
+        $ext->add($c, $e, '', new \ext_set('CDR_PROP(disable)', '1'));
+        $ext->add($c, $e, '', new \ext_answer());
+        $ext->add($c, $e, '', new \ext_chanspy('${OCB_SPY}', 'qWES'));
+        $ext->add($c, $e, '', new \ext_hangup());
+
+        $c = 'ocb-say';
+        $ext->add($c, $e, '', new \ext_set('CDR_PROP(disable)', '1'));
+        $ext->add($c, $e, '', new \ext_set('OCB_LANG', '${IMPORT(${OCB_SPY},CHANNEL(language))}'));
+        $ext->add($c, $e, '', new \ext_execif('$["${OCB_LANG}" != ""]', 'Set', 'CHANNEL(language)=${OCB_LANG}'));
+        $ext->add($c, $e, '', new \ext_wait('0.5'));
+        $ext->add($c, $e, '', new \ext_gotoif('$[${EXTEN} = 1]', 'first'));
+        $ext->add($c, $e, '', new \ext_playback('queue-thereare'));
+        $ext->add($c, $e, '', new \ext_saynumber('${EXTEN}'));
+        $ext->add($c, $e, '', new \ext_playback('queue-callswaiting'));
+        $ext->add($c, $e, '', new \ext_goto('thanks'));
+        $ext->add($c, $e, 'first', new \ext_playback('queue-youarenext'));
+        $ext->add($c, $e, 'thanks', new \ext_playback('queue-thankyou'));
+        $ext->add($c, $e, '', new \ext_hangup());
     }
 
     /** Run (as a Gosub) when a call enters a linked queue. */

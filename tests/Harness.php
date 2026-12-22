@@ -50,6 +50,25 @@ class FakePbx implements PbxInterface
     {
         return $this->calls ? $this->calls[count($this->calls) - 1] : null;
     }
+
+    /** every place said to a caller on hold: id, channel, place */
+    public $said = [];
+    /** ids of the calls whose spoken place was cut short */
+    public $stopped = [];
+
+    public function say($callId, $channel, $place)
+    {
+        if ($this->refuse) {
+            return false;
+        }
+        $this->said[] = ['id' => $callId, 'channel' => $channel, 'place' => $place];
+        return true;
+    }
+
+    public function stopSaying($callId)
+    {
+        $this->stopped[] = $callId;
+    }
 }
 
 class FakeSms implements ProviderInterface
