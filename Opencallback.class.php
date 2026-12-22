@@ -68,16 +68,40 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
+        $this->giveToAsterisk($dir);
         $this->freepbx->Job->addClass('opencallback', 'watchdog', 'FreePBX\modules\Opencallback\Job', '* * * * *');
         if (function_exists('out')) {
             out(_('Open Queue Callback is installed. Start its service with: fwconsole opencallback start'));
         }
     }
 
+    /**
+     * An install from the command line runs as root, and Asterisk cannot write to what root makes.
+     * FreePBX's permission pass after an install only covers the module's own folder, so the
+     * folder for recorded names is handed over here.
+     */
+    private function giveToAsterisk($path)
+    {
+        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0 || !file_exists($path)) {
+            return;
+        }
+        $user = $this->freepbx->Config->get('AMPASTERISKUSER') ?: 'asterisk';
+        $group = $this->freepbx->Config->get('AMPASTERISKGROUP') ?: $user;
+        @chown($path, $user);
+        @chgrp($path, $group);
+        @chmod($path, 0775);
+    }
+
     public function uninstall()
     {
         $this->stopDaemon();
         $this->freepbx->Job->removeAllByModule('opencallback');
+        // Callers' recorded names go with the module.
+        $dir = $this->spoolDir();
+        foreach (glob($dir . '/*.wav') ?: [] as $file) {
+            @unlink($file);
+        }
+        @rmdir($dir);
         foreach (['config', 'queues', 'settings', 'calls', 'events', 'texts', 'numbers', 'inbox'] as $t) {
             $this->freepbx->Database->query('DROP TABLE IF EXISTS opencallback_' . $t);
         }
