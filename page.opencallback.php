@@ -23,6 +23,10 @@ switch ($view) {
         $heading .= ': ' . _('Settings');
         $content = load_view(__DIR__ . '/views/settings.php', ['ocb' => $ocb]);
         break;
+    case 'help':
+        $heading .= ': ' . _('Help');
+        $content = load_view(__DIR__ . '/views/help.php', []);
+        break;
     default:
         $content = load_view(__DIR__ . '/views/grid.php', ['ocb' => $ocb]);
         break;

@@ -20,6 +20,7 @@ $status = $ocb->daemonStatus();
 	<a href="config.php?display=opencallback&amp;view=form" class="btn btn-primary"><i class="fa fa-plus"></i> <?php echo _('Add profile') ?></a>
 	<a href="config.php?display=opencallback&amp;view=settings" class="btn btn-default"><i class="fa fa-cog"></i> <?php echo _('Settings') ?></a>
 	<a href="config.php?display=opencallbackreport" class="btn btn-default"><i class="fa fa-table"></i> <?php echo _('Report') ?></a>
+	<a href="config.php?display=opencallback&amp;view=help" class="btn btn-default"><i class="fa fa-question-circle"></i> <?php echo _('Help') ?></a>
 </div>
 <table data-toolbar="#toolbar-ocb-grid" data-escape="true" data-toggle="table" data-url="ajax.php?module=opencallback&amp;command=getJSON" data-cache="false" data-pagination="true" data-search="true" id="ocb-grid" class="table table-striped">
 	<thead>
