@@ -23,11 +23,11 @@ jobs:
         env:
           # Optional repository secret: words that must never appear, separated by commas.
           OCB_PRIVATE_WORDS: ${{ secrets.OCB_PRIVATE_WORDS }}
-      - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITLEAKS_ENABLE_COMMENTS: false
+      - name: Secret scan of every commit (gitleaks)
+        run: |
+          docker run --rm -v "$PWD":/repo -w /repo \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            ghcr.io/gitleaks/gitleaks:v8.24.3 detect --source=/repo --redact --verbose --no-banner
 
   tests:
     name: Tests (PHP ${{ matrix.php }})
@@ -36,32 +36,29 @@ jobs:
       fail-fast: false
       matrix:
         php: ['7.4', '8.2']   # FreePBX 16 and FreePBX 17
-    container: php:${{ matrix.php }}-cli
     services:
       db:
         image: mariadb:10.11
         env:
           MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
           MARIADB_DATABASE: ocb_test
+        ports: ['3306:3306']
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval=5s --health-timeout=5s --health-retries=20
-    env:
-      OCB_TEST_DSN: mysql:host=db;dbname=ocb_test;charset=utf8mb4
-      OCB_TEST_USER: root
     steps:
       - uses: actions/checkout@v7
-      - name: Database driver for PHP
-        run: docker-php-ext-install pdo_mysql > /dev/null
-      - name: Syntax of every PHP file
+      # PHP runs in its official image. The files are checked out here, outside it, because a
+      # checkout without Git would leave out the folders marked export-ignore (tests/ and dev/).
+      - name: Syntax of every PHP file, then the unit tests
         run: |
-          status=0
-          for f in $(find . -name '*.php' -o -name '*.agi'); do
-            php -l "$f" > /dev/null || status=1
-          done
-          exit $status
-      - name: Unit tests
-        run: php tests/run.php
+          docker run --rm --network host -v "$PWD":/app -w /app \
+            -e OCB_TEST_DSN='mysql:host=127.0.0.1;port=3306;dbname=ocb_test;charset=utf8mb4' -e OCB_TEST_USER=root \
+            php:${{ matrix.php }}-cli sh -ec '
+              docker-php-ext-install pdo_mysql > /dev/null
+              test -f tests/run.php
+              for f in $(find . -name "*.php" -o -name "*.agi"); do php -l "$f" > /dev/null; done
+              php tests/run.php'
 
   package:
     name: Package
