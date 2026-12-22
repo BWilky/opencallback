@@ -1,0 +1,197 @@
+# Open Queue Callback
+
+A free FreePBX module that lets callers leave a queue without losing their place.
+
+- **Call back.** A caller presses a key while waiting, confirms their number and hangs up. When it is
+  their turn they are called back, press 1, and go to the front of the queue.
+- **Place-in-line texts.** Callers waiting on the phone get texts as they move up ("You're now
+  number 4"), and one telling them to come back to the phone near the front.
+- **Lost calls.** A caller who hangs up or is cut off while waiting keeps their place for a few
+  minutes. They get a text saying so. Ringing in again puts them back where they were; replying
+  **1** gets them a call back when it is their turn; replying **2** gets them a call right away.
+- **Call back by text.** A caller on the line can reply **1** to a place-in-line text, hang up, and
+  be called back.
+
+It does what the commercial Queue Callback (part of Queues Pro) does, with the same settings under
+the same names, and adds the texts, the lost-call saving and a few more settings. It is not based on
+that module's code.
+
+Tested on FreePBX 17 with Asterisk 22. Written to also run on FreePBX 16 (PHP 7.4), which has not
+been tried yet.
+
+## What you need
+
+- FreePBX 16 or 17 with the Queues module.
+- For texts: an account with a text provider. Twilio is built in; any other service that takes an
+  HTTP request can be used too. Call backs and ringing-in-again work without texts.
+- An outbound route that can dial your callers' numbers.
+
+## Install
+
+```sh
+cd /var/www/html/admin/modules
+git clone <this repository> opencallback
+fwconsole ma install opencallback
+fwconsole reload
+fwconsole opencallback start
+```
+
+The service starts with FreePBX from then on, and a job checks every minute that it is running.
+
+## Set up
+
+1. **Make a profile.** Applications > Open Queue Callback > Add profile. Give it a name. On the
+   General tab tick the queues that should use it, and pick your country.
+2. **Offer the call back.** A profile is a *destination*. Send callers to it the way you like:
+   - *While they wait:* make an IVR (Applications > IVR) with one entry, digit **1**, destination
+     *Open Queue Callback: your profile*. In the queue, under Caller Announcements, choose that IVR
+     as the **IVR Break Out Menu** and set a periodic announcement that tells callers about it. The
+     recording `ocb-offer` ("To keep your place in line and have us call you back, press 1") comes
+     with the module: add it under Admin > System Recordings to use it.
+   - *After a long wait:* set the queue's **Fail Over Destination** to the profile.
+   - *From any IVR:* point an entry at the profile and set the profile's **Callback Queue**.
+3. **Apply Config.**
+4. **Texts (optional).** Open Queue Callback > Settings. Choose the provider, enter its sign-in and
+   the number to send from, save, and use *Send a test text*. Then switch **Send texts** on in the
+   profile (Texts tab).
+
+To try texts without a provider, choose **Practice**: nothing is sent, and every text shows in the
+report.
+
+### Replies from callers
+
+Replies reach the module in one of two ways (Settings > Replies):
+
+- **Fetch them from the provider** (the default, Twilio only). While callers are waiting, the service
+  asks Twilio for new messages every few seconds. Nothing has to be set up at Twilio, the phone
+  system does not have to be reachable from the internet, and whatever the number already does with
+  incoming texts keeps working.
+- **The provider calls the webhook.** Give the provider the address shown in Settings. Texts sent as
+  form fields (`From`, `Body`) or JSON (`from`, `body`) are understood. The address carries a secret
+  token; with Twilio you can also enter the auth token to have each request's signature checked.
+
+What callers can reply:
+
+| Reply | Meaning |
+|---|---|
+| `1` (or C, CALL, YES) | Call me back when it is my turn |
+| `2` (or NOW) | Call me now and put me back in my place |
+| `X` (or 0, NO) | Cancel my call back |
+| `?` | What is my place in line? |
+
+STOP and START are handled by the provider; the module follows along and stops texting a number
+that opted out.
+
+## Settings
+
+### The same as the commercial module
+
+| Setting | What it does |
+|---|---|
+| Name | The profile's name, shown as a destination |
+| Caller ID | Shown to the caller when they are called back |
+| Number Prepend | Digits put in front of the number dialled |
+| Dial Matches | Patterns of numbers that may be called back |
+| Force CID | Always call the number they rang from; do not offer another |
+| Country | For reading numbers without a country code |
+| Allow caller to record a name | Played back when they are called |
+| Number / Caller Message / Confirmed / Callback / Accept prompts, Announcement | Your own recordings in place of the built-in ones |
+| Callback Queue | The queue the caller joins after answering |
+| Timeout, Retries, Retry Delay | How long to ring, how often to retry, how long between tries |
+| Most call backs waiting | Above this, callers are not offered another |
+| Callback Timings (start, end) | Only call back between these times |
+
+### More
+
+| Setting | What it does |
+|---|---|
+| Call back at place | Call a little before their turn (2 = when one caller is still ahead) |
+| Agents needed | Call back only if an agent is logged in (default), only if one is free, or regardless |
+| Give up after | Close a call back that could not be made in this time, and say so by text |
+| Name prefix for agents | Marks returned callers on the agent's phone, like `CB:` |
+| Time zone | For call back hours and times in texts |
+| Dial through | The dialplan context call backs are dialled in |
+| Texts tab | Who may be texted, when the first text goes, how far apart, the "come back" place, the most per call |
+| Lost calls tab | Whether to keep the place, for how long, after how much waiting, and how often |
+| Messages tab | The wording of every text |
+
+One thing the commercial module has that this one does not: *Handle Queue Announcements*, where its
+service reads out positions itself so that they count callers waiting for a call back. Here the
+queue's own announcements are untouched; the texts give the true place.
+
+## How a caller's place is kept
+
+Asterisk only knows the callers who are on the line. The service keeps the full line: those callers,
+in Asterisk's order, plus every saved place slotted in where that caller would be had they stayed.
+A saved place is called back when it reaches the front (or the place you set) and an agent is there
+to take it. When the caller answers and presses 1, they join the queue ahead of everyone who joined
+after them. If several agents are free, several call backs go out at once.
+
+The caller is called first and then waits for an agent like anyone at the front of the line. Agents
+never wait for a caller to pick up.
+
+## Report and commands
+
+Reports > Open Queue Callback Report lists saved places that are waiting, call backs that reached an
+agent, those that did not, and every text. From the waiting list a call back can be made now or
+cancelled.
+
+```sh
+fwconsole opencallback status           # is the service running, and connected to Asterisk?
+fwconsole opencallback start|stop|restart
+fwconsole opencallback list [--all] [--queue=400]
+fwconsole opencallback trace <id>       # everything that happened to one call
+fwconsole opencallback callnow <id>
+fwconsole opencallback cancel <id>
+fwconsole opencallback text <number>    # send a test text
+```
+
+The service writes to `/var/log/asterisk/opencallback.log`. The dashboard's status list shows whether
+it is running.
+
+## If something is wrong
+
+- **Callers who press the key are sent back to the queue** with "call backs are not available right
+  now": the service is not running (`fwconsole opencallback status`), or the profile's most call
+  backs waiting is reached.
+- **Nobody is called back:** look at the waiting list. The usual reasons are no agent logged in to
+  the queue, call back hours, or an outbound route that cannot dial the number. `trace` shows each try.
+- **No texts:** check Settings > *Send a test text*, that **Send texts** is on in the profile, and
+  that the caller's number is from the profile's country (or is covered by *Numbers to text*).
+- If the service stops, calls carry on as if the module were not there: callers stay in the queue.
+
+## Uninstall
+
+```sh
+fwconsole ma uninstall opencallback
+```
+
+This stops the service and removes its tables. Take the profile out of your IVRs and queues first.
+
+## Development
+
+The logic lives in `lib/` and has no need of FreePBX, so most of it is covered by plain tests:
+
+```sh
+php tests/run.php            # needs PHP and a MariaDB database "ocb_test" (see tests/Harness.php)
+```
+
+`dev/pbx/` holds a test phone system (Docker: Debian, Asterisk 22, FreePBX 17) with pretend callers,
+agents and phones, and end-to-end scenarios that place real calls through it:
+
+```sh
+docker build -t ocb-pbx dev/pbx
+docker run -d --name ocb-pbx -p 127.0.0.1:8089:80 -v "$PWD":/var/www/html/admin/modules/opencallback ocb-pbx
+docker exec ocb-pbx fwconsole ma install opencallback
+docker exec ocb-pbx php /var/www/html/admin/modules/opencallback/dev/pbx/setup.php
+docker exec ocb-pbx fwconsole reload
+docker exec ocb-pbx fwconsole opencallback start
+docker exec ocb-pbx php /var/www/html/admin/modules/opencallback/dev/pbx/scenarios.php
+```
+
+The spoken prompts in `sounds/en` were made with Piper, an open-source text-to-speech program, and
+its `en_US-ljspeech` voice (`dev/make-sounds.sh`). You may use and share them freely.
+
+## License
+
+GPL version 3 or later. See `LICENSE`.

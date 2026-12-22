@@ -13,7 +13,7 @@ class Factory
      * @param array $settings the module's settings (sms_provider and the provider's own keys)
      * @return ProviderInterface|null null when texts are not set up
      */
-    public static function make(array $settings, callable $http = null)
+    public static function make(array $settings, ?callable $http = null)
     {
         $kind = $settings['sms_provider'] ?? '';
         if ($kind === 'twilio') {

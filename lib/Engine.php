@@ -32,7 +32,7 @@ class Engine extends Calls
     private $known = [];
     private $profileCache = [];
 
-    public function __construct(Store $store, PbxInterface $pbx, Texter $texter, ClockInterface $clock, callable $logger = null)
+    public function __construct(Store $store, PbxInterface $pbx, Texter $texter, ClockInterface $clock, ?callable $logger = null)
     {
         parent::__construct($store, $clock);
         $this->pbx = $pbx;
@@ -286,7 +286,8 @@ class Engine extends Calls
             if ($c['state'] === 'waiting' || $c['state'] === 'requeued') {
                 if ($e['real']) {
                     $this->seen[$id] = $now;
-                    if ($p) {
+                    // Only on a current picture: someone answered since must not get a text.
+                    if ($p && $fresh) {
                         $this->holdTexts($c, $p, $place, $now);
                     }
                 } elseif ($fresh && $now - max($this->seen[$id] ?? 0, $c['updated_at']) > self::VANISH_SECONDS) {

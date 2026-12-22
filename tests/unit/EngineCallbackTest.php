@@ -435,3 +435,10 @@ test('every step of a call back is written to the call history', function () {
     ok(in_array('requested', $events), 'requested');
     ok(in_array('calling', $events), 'calling');
 });
+
+test('a call back cannot be saved when there is no queue to come back to', function () {
+    $h = new Harness();
+    $r = $h->flow->requestInit('fresh2', $h->profileId, '', 0, '6045550007', 'Pat');
+    ok(!$r['ok']);
+    eq('noqueue', $r['reason']);
+});

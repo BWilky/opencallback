@@ -13,7 +13,7 @@ class HttpProvider implements ProviderInterface
     private $auth;
     private $http;
 
-    public function __construct(array $settings, callable $http = null)
+    public function __construct(array $settings, ?callable $http = null)
     {
         $this->url = (string) ($settings['url'] ?? '');
         $this->auth = (string) ($settings['auth_header'] ?? '');

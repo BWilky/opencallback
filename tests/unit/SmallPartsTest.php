@@ -92,3 +92,13 @@ test('a clock time is shown in the time zone given', function () {
     $t = (new DateTime('2026-12-22 15:45:00', new DateTimeZone('America/Vancouver')))->getTimestamp();
     eq('3:45 PM', Schedule::clock($t, 'America/Vancouver'));
 });
+
+test('a caller ID setting is split into its name and number', function () {
+    $split = ['FreePBX\modules\Opencallback\Daemon', 'splitCallerId'];
+    eq(['Acme', '6045550100'], $split('Acme <6045550100>'));
+    eq(['Sales Callback', '8000'], $split('"Sales Callback" <8000>'));
+    eq(['', '6045550100'], $split('6045550100'));
+    eq(['', '+16045550100'], $split('+1 (604) 555-0100'));
+    eq(['Acme', ''], $split('Acme'));
+    eq(['', ''], $split(''));
+});

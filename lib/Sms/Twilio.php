@@ -15,7 +15,7 @@ class Twilio implements ProviderInterface
     private $secret;
     private $http;
 
-    public function __construct(array $settings, callable $http = null)
+    public function __construct(array $settings, ?callable $http = null)
     {
         $this->account = (string) ($settings['account_sid'] ?? '');
         $key = (string) ($settings['key_sid'] ?? '');
@@ -29,7 +29,7 @@ class Twilio implements ProviderInterface
         return 'twilio';
     }
 
-    private function call($method, $path, array $fields = null)
+    private function call($method, $path, ?array $fields = null)
     {
         $headers = ['Authorization: Basic ' . base64_encode($this->user . ':' . $this->secret)];
         $body = null;

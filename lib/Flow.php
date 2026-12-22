@@ -22,7 +22,7 @@ class Flow extends Calls
      * @param int    $profileId the destination's profile
      * @param string $queueHint the queue they came from, if the dialplan knows
      * @param int    $joinHint  when they joined it, if the dialplan knows
-     * @return array ok, reason (profile | down | full), session, dial (their own number if usable), queue, force
+     * @return array ok, reason (profile | noqueue | down | full), session, dial (their own number if usable), queue, force
      */
     public function requestInit($uniqueid, $profileId, $queueHint, $joinHint, $cidnum, $cidname = '')
     {
@@ -44,6 +44,9 @@ class Flow extends Calls
             $call = $this->store->call($id);
         }
         $out = ['session' => $call['id'], 'queue' => $call['queue'], 'force' => (int) $profile['forcecid']];
+        if ($call['queue'] === '') {
+            return ['ok' => false, 'reason' => 'noqueue'] + $out;
+        }
         if (!$this->serviceRunning()) {
             return ['ok' => false, 'reason' => 'down'] + $out;
         }

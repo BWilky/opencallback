@@ -40,7 +40,6 @@ class Profile
             'dial_context' => 'from-internal',
             'cid_prefix' => 'CB:',
             'welcome_back' => 1,
-            'offer_other_number' => 1,
             // Texts.
             'texts' => 0,
             'text_patterns' => '',

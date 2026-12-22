@@ -13,14 +13,14 @@ class Texter
     private $provider;
     private $clock;
 
-    public function __construct(Store $store, ProviderInterface $provider = null, ClockInterface $clock = null)
+    public function __construct(Store $store, ?ProviderInterface $provider = null, ?ClockInterface $clock = null)
     {
         $this->store = $store;
         $this->provider = $provider;
         $this->clock = $clock ?: new SystemClock();
     }
 
-    public function setProvider(ProviderInterface $provider = null)
+    public function setProvider(?ProviderInterface $provider = null)
     {
         $this->provider = $provider;
     }

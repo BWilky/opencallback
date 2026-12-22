@@ -22,7 +22,7 @@ class Calls
         return $p ?: $this->store->queueProfile($call['queue']);
     }
 
-    public function timezone(array $profile = null)
+    public function timezone(?array $profile = null)
     {
         $tz = $profile && $profile['timezone'] !== '' ? $profile['timezone'] : $this->store->setting('timezone', '');
         return $tz !== '' ? $tz : date_default_timezone_get();
@@ -78,7 +78,7 @@ class Calls
      * The entries Line needs for one queue, from what is saved. Callers on the line are those the
      * service last saw in the queue.
      */
-    public function lineEntries($queue, array $present = null)
+    public function lineEntries($queue, ?array $present = null)
     {
         $entries = [];
         foreach ($this->store->activeInQueue($queue) as $c) {

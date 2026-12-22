@@ -1,0 +1,94 @@
+#!/usr/bin/env php
+<?php
+/**
+ * Open Queue Callback: the steps the phone menus take. Called from the generated dialplan as
+ *   AGI(opencallback.agi,<step>,<arguments...>)
+ * and answers by setting OCB_* channel variables. If anything goes wrong it says so with
+ * OCB_OK=0 (or OCB_FOUND=0) and the dialplan carries on as if the module were not there.
+ */
+$bootstrap_settings['freepbx_auth'] = false;
+$bootstrap_settings['skip_astman'] = true;
+$restrict_mods = true;
+if (!@include_once(getenv('FREEPBX_CONF') ? getenv('FREEPBX_CONF') : '/etc/freepbx.conf')) {
+    include_once('/etc/asterisk/freepbx.conf');
+}
+
+use FreePBX\modules\Opencallback\Agi;
+use FreePBX\modules\Opencallback\Flow;
+use FreePBX\modules\Opencallback\Store;
+use FreePBX\modules\Opencallback\SystemClock;
+
+require_once $amp_conf['AMPWEBROOT'] . '/admin/modules/opencallback/lib/autoload.php';
+
+$agi = new Agi();
+$step = $agi->arg(1);
+try {
+    $clock = new SystemClock();
+    $flow = new Flow(new Store(\FreePBX::Database(), $clock), $clock);
+    $uniqueid = $agi->env['uniqueid'] ?? '';
+    switch ($step) {
+        case 'request-init':
+            $r = $flow->requestInit($uniqueid, (int) $agi->arg(2), $agi->arg(3), (int) $agi->arg(4),
+                $agi->env['callerid'] ?? '', $agi->env['calleridname'] ?? '');
+            $agi->set('OCB_SESSION', $r['session'] ?? '');
+            $agi->set('OCB_QUEUE', $r['queue'] ?? '');
+            $agi->set('OCB_DIAL', $r['dial'] ?? '');
+            $agi->set('OCB_FORCE', $r['force'] ?? 0);
+            $agi->set('OCB_REASON', $r['reason'] ?? '');
+            $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'request-number':
+            $r = $flow->requestNumber((int) $agi->arg(2), $agi->arg(3));
+            if ($r['ok']) {
+                $agi->set('OCB_DIAL', $r['dial']);
+            }
+            $agi->set('OCB_NUMOK', $r['ok'] ? 1 : 0);
+            break;
+        case 'request-commit':
+            $rec = $agi->arg(4);
+            $r = $flow->requestCommit((int) $agi->arg(2), $agi->arg(3), ($rec !== '' && is_file($rec . '.wav')) ? $rec : '');
+            $agi->set('OCB_PLACE', $r['place'] ?? '');
+            $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'return':
+            $r = $flow->returnToQueue((int) $agi->arg(2), $uniqueid);
+            $agi->set('OCB_QUEUE', $r['queue'] ?? '');
+            $agi->set('OCB_POSITION', $r['position'] ?? '');
+            $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'answered':
+            $r = $flow->callbackAnswered((int) $agi->arg(2));
+            $rec = $r['recname'] ?? '';
+            $agi->set('OCB_RECNAME', ($rec !== '' && is_file($rec . '.wav')) ? $rec : '');
+            $agi->set('OCB_CBID', $r['cbid'] ?? '');
+            $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'accept':
+            $r = $flow->callbackAccept((int) $agi->arg(2), $uniqueid);
+            $agi->set('OCB_QUEUE', $r['queue'] ?? '');
+            $agi->set('OCB_POSITION', $r['position'] ?? '');
+            $agi->set('OCB_CNUM', $r['cidnum'] ?? '');
+            $agi->set('OCB_CNAME', $r['cidname'] ?? '');
+            $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'decline':
+            $flow->callbackDecline((int) $agi->arg(2));
+            break;
+        case 'hangup':
+            $flow->callbackHangup((int) $agi->arg(2));
+            break;
+        case 'join':
+            $r = $flow->queueJoin($agi->arg(2), $uniqueid, $agi->env['callerid'] ?? '');
+            $agi->set('OCB_POSITION', $r['position'] ?? '');
+            $agi->set('OCB_WELCOME', $r['welcome'] ?? 0);
+            $agi->set('OCB_FOUND', $r['found'] ? 1 : 0);
+            break;
+        default:
+            $agi->verbose('opencallback: unknown step ' . $step);
+    }
+} catch (\Throwable $e) {
+    $agi->verbose('opencallback: ' . $step . ' failed: ' . $e->getMessage());
+    $agi->set('OCB_OK', 0);
+    $agi->set('OCB_NUMOK', 0);
+    $agi->set('OCB_FOUND', 0);
+}

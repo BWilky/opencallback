@@ -91,3 +91,16 @@ test('the profiles and their queues can be read back', function () {
     eq(2, $p['retries'], 'a setting that was not given has its default');
     eq(null, $h->store->queueProfile('999'));
 });
+
+test('no place-in-line texts are sent on an out-of-date picture of the queue', function () {
+    $h = new Harness();
+    foreach ([1, 2, 3, 4, 5] as $i) {
+        $h->join('604555000' . $i);
+    }
+    $h->tick(10);
+    $h->clock->t += 600;
+    $h->engine->tick();
+    eq([], $h->texts());
+    $h->tick(1);
+    eq(2, count($h->texts()));
+});
