@@ -10,6 +10,12 @@ class Flow extends Calls
     /** The service is taken to be stopped when it has not reported in for this long. */
     const HEARTBEAT_SECONDS = 60;
 
+    /**
+     * After a call back is saved from the phone menu, wait this long before dialling: the caller
+     * is still hearing the goodbye and has to hang up first.
+     */
+    public $settleSeconds = 8;
+
     public function serviceRunning()
     {
         return $this->clock->now() - (int) $this->store->setting('daemon_heartbeat', '0') <= self::HEARTBEAT_SECONDS;
@@ -55,8 +61,7 @@ class Flow extends Calls
         }
         $this->store->updateCall($call['id'], ['cbid' => $profile['id']]);
         $digits = Phone::digits($call['cidnum']);
-        $usable = Phone::e164($call['cidnum'], $profile['country']) !== '' && Phone::matchesAny($digits, $profile['patterns']);
-        return ['ok' => true, 'dial' => $usable ? $digits : ''] + $out;
+        return ['ok' => true, 'dial' => self::mayCall($profile, $digits) ? $digits : ''] + $out;
     }
 
     /** The caller keyed in another number. */
@@ -68,9 +73,7 @@ class Flow extends Calls
         if (!$profile || $digits === '') {
             return ['ok' => false, 'reason' => 'pattern'];
         }
-        $fits = trim($profile['patterns']) === ''
-            ? Phone::e164($digits, $profile['country']) !== ''
-            : Phone::matchesAny($digits, $profile['patterns']);
+        $fits = self::mayCall($profile, $digits);
         return $fits ? ['ok' => true, 'dial' => $digits] : ['ok' => false, 'reason' => 'pattern'];
     }
 
@@ -82,13 +85,30 @@ class Flow extends Calls
         if (!$profile || $dial === '') {
             return ['ok' => false, 'reason' => 'profile'];
         }
+        // Leave time for the goodbye (and for recording a name, where that is asked for).
+        $settle = $this->settleSeconds > 0 ? $this->settleSeconds + ($profile['recordname'] ? 20 : 0) : 0;
         $this->hold($call, $profile, 'ivr', ['dial' => $dial, 'number' => Phone::e164($dial, $profile['country']),
-            'recname' => $recname !== '' ? $recname : null]);
+            'recname' => $recname !== '' ? $recname : null,
+            'next_attempt_at' => $settle > 0 ? $this->clock->now() + $settle : null]);
         $call = $this->store->call($sessionId);
         $line = Line::build($this->lineEntries($call['queue']));
         $place = $line->place($call['id']);
         $this->store->setPosition($call['id'], $place, true);
         return ['ok' => true, 'place' => $place];
+    }
+
+    /** The caller recorded their name, after their place was saved. */
+    public function requestName($sessionId, $recname)
+    {
+        $call = $this->store->call($sessionId);
+        if ($call && in_array($call['state'], ['held', 'calling'], true) && $recname !== '') {
+            $fields = ['recname' => $recname];
+            if ($call['state'] === 'held' && $call['attempts'] === 0 && $call['next_attempt_at'] && $this->settleSeconds > 0) {
+                $fields['next_attempt_at'] = $this->clock->now() + $this->settleSeconds;
+            }
+            $this->store->updateCall($call['id'], $fields);
+        }
+        return ['ok' => true];
     }
 
     /** The caller hung up in the call back menu without saving a call back. */
@@ -135,12 +155,13 @@ class Flow extends Calls
             return ['ok' => false];
         }
         $profile = $this->profileFor($call);
-        $position = $this->insertPosition($call, $call['queue']);
+        $queue = self::targetQueue($call, $profile);
+        $position = $this->insertPosition($call, $queue);
         $this->store->updateCall($call['id'], ['state' => 'requeued', 'live_uniqueid' => $uniqueid, 'ended_at' => null,
-            'call_now' => 0, 'next_attempt_at' => null]);
-        $this->store->event($call['id'], 'accepted', 'joining the queue at place ' . $position);
+            'call_now' => 0, 'next_attempt_at' => null, 'queue' => $queue]);
+        $this->store->event($call['id'], 'accepted', 'joining queue ' . $queue . ' at place ' . $position);
         $name = $call['cidname'] !== '' ? $call['cidname'] : $call['dial'];
-        return ['ok' => true, 'queue' => $call['queue'], 'position' => $position, 'cidnum' => $call['dial'],
+        return ['ok' => true, 'queue' => $queue, 'position' => $position, 'cidnum' => $call['dial'],
             'cidname' => trim(($profile ? $profile['cid_prefix'] : '') . $name)];
     }
 

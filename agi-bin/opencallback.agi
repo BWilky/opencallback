@@ -45,10 +45,15 @@ try {
             $agi->set('OCB_NUMOK', $r['ok'] ? 1 : 0);
             break;
         case 'request-commit':
-            $rec = $agi->arg(4);
-            $r = $flow->requestCommit((int) $agi->arg(2), $agi->arg(3), ($rec !== '' && is_file($rec . '.wav')) ? $rec : '');
+            $r = $flow->requestCommit((int) $agi->arg(2), $agi->arg(3));
             $agi->set('OCB_PLACE', $r['place'] ?? '');
             $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
+            break;
+        case 'request-name':
+            $rec = $agi->arg(3);
+            if ($rec !== '' && is_file($rec . '.wav')) {
+                $flow->requestName((int) $agi->arg(2), $rec);
+            }
             break;
         case 'return':
             $r = $flow->returnToQueue((int) $agi->arg(2), $uniqueid);

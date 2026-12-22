@@ -9,9 +9,13 @@ use FreePBX\modules\Opencallback\Sms\ProviderInterface;
  */
 class Texter
 {
+    /** After the text service fails to answer, no text is tried for this long. */
+    const DOWN_SECONDS = 60;
+
     private $store;
     private $provider;
     private $clock;
+    private $downUntil = 0;
 
     public function __construct(Store $store, ?ProviderInterface $provider = null, ?ClockInterface $clock = null)
     {
@@ -60,6 +64,9 @@ class Texter
             return false;
         }
         $r = $this->sendRaw($number, $body);
+        if (!empty($r['skipped'])) {
+            return false;
+        }
         $this->store->logText($callId, 'out', $number, $kind, $body, $r['ok'] ? 'sent' : 'failed', $r['sid'], $r['error']);
         if (!$r['ok'] && ($r['class'] === 'optout' || $r['class'] === 'landline')) {
             $this->store->setNumberStatus($number, $r['class']);
@@ -120,11 +127,21 @@ class Texter
         if (!$this->provider || $from === '') {
             return ['ok' => false, 'sid' => '', 'error' => 'texts are not set up', 'class' => 'error'];
         }
+        $now = $this->clock->now();
+        if ($now < $this->downUntil) {
+            return ['ok' => false, 'sid' => '', 'error' => 'held back: the text service did not answer', 'class' => 'down',
+                'skipped' => true];
+        }
         try {
             $r = $this->provider->send($from, $number, $body);
         } catch (\Exception $e) {
-            $r = ['ok' => false, 'error' => $e->getMessage()];
+            $r = ['ok' => false, 'error' => $e->getMessage(), 'class' => 'down'];
         }
-        return $r + ['ok' => false, 'sid' => '', 'error' => '', 'class' => empty($r['ok']) ? 'error' : ''];
+        $r += ['ok' => false, 'sid' => '', 'error' => '', 'class' => empty($r['ok']) ? 'error' : ''];
+        if (!$r['ok'] && $r['class'] === 'down') {
+            // Each try can take seconds. Do not make everyone else wait on a service that is not answering.
+            $this->downUntil = $now + self::DOWN_SECONDS;
+        }
+        return $r;
     }
 }

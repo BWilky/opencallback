@@ -66,7 +66,8 @@ class Twilio implements ProviderInterface
         }
         $code = $json['code'] ?? '';
         $message = $json['message'] ?? ($status ? 'HTTP ' . $status : 'no answer from Twilio: ' . substr($raw, 0, 80));
-        return ['ok' => false, 'sid' => '', 'error' => trim($code . ' ' . $message), 'class' => self::classify($code)];
+        $class = ($status === 0 || $status >= 500) ? 'down' : self::classify($code);
+        return ['ok' => false, 'sid' => '', 'error' => trim($code . ' ' . $message), 'class' => $class];
     }
 
     public function fetchInbound($to, $since)

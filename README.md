@@ -102,7 +102,7 @@ that opted out.
 | Country | For reading numbers without a country code |
 | Allow caller to record a name | Played back when they are called |
 | Number / Caller Message / Confirmed / Callback / Accept prompts, Announcement | Your own recordings in place of the built-in ones |
-| Callback Queue | The queue the caller joins after answering |
+| Callback Queue | The queue the caller joins after answering. Their place is still the one they had in the queue they left |
 | Timeout, Retries, Retry Delay | How long to ring, how often to retry, how long between tries |
 | Most call backs waiting | Above this, callers are not offered another |
 | Callback Timings (start, end) | Only call back between these times |
@@ -135,8 +135,11 @@ Two things work differently from the commercial module:
 
 A call back makes your phone system dial a number a caller gave it. To keep that from being abused:
 
-- Set **Dial Matches** to the kinds of numbers you are willing to call (for example `NXXNXXXXXX` and
-  `1NXXNXXXXXX`), or switch **Force CID** on so only the number the caller rang from is used.
+- With **Dial Matches** empty, only numbers of the profile's own country are called back, never
+  international ones. In North America that still means any +1 number (900 and 976 excepted), so
+  set **Dial Matches** to the numbers you are willing to call (for example `NXXNXXXXXX` and
+  `1NXXNXXXXXX` narrowed to your area codes), or switch **Force CID** on so only the number the
+  caller rang from is used. The same rule applies to call backs asked for by text.
 - Call backs go out through your normal outbound routes, so numbers those routes refuse stay
   refused. Routes that ask for a PIN cannot be used for call backs.
 - **Most call backs waiting** caps how many can pile up.

@@ -121,3 +121,48 @@ test('call backs can be dialled for calls numbered below ten', function () {
     ok($ext->has('ocb-answered,_X!,'), 'the pattern takes one digit or more');
     ok($ext->has('ocb-dial,_X!,'));
 });
+
+function linesOf(FakeExt $ext, $prefix)
+{
+    return array_values(array_filter($ext->lines, function ($l) use ($prefix) {
+        return strpos($l, $prefix) === 0;
+    }));
+}
+
+test('the place is saved before the caller is asked to record a name', function () {
+    $lines = linesOf(dialplanFor([testProfile(3)]), 'ocb-request,commit,');
+    $commit = $record = null;
+    foreach ($lines as $i => $l) {
+        if (strpos($l, 'request-commit') !== false) {
+            $commit = $i;
+        }
+        if (strpos($l, 'ext_record(') !== false) {
+            $record = $i;
+        }
+    }
+    ok($commit !== null && $record !== null && $commit < $record, 'commit at ' . show($commit) . ', record at ' . show($record));
+});
+
+test('each step forgets the last answer before asking the script again', function () {
+    $ext = dialplanFor([testProfile(3)]);
+    foreach (['ocb-request,s,' => 'request-init', 'ocb-request,commit,' => 'request-commit', 'ocb-request,back,' => ',return,',
+        'ocb-answered,_X!,' => ',answered,', 'ocb-request,enter,' => 'request-number'] as $prefix => $step) {
+        $lines = linesOf($ext, $prefix);
+        foreach ($lines as $i => $l) {
+            if (strpos($l, 'ext_agi(') !== false && strpos($l, $step) !== false) {
+                ok($i > 0 && preg_match('/ext_set\(OCB_(OK|NUMOK)\|0\)/', $lines[$i - 1]), "before $step: " . ($lines[$i - 1] ?? 'nothing'));
+            }
+        }
+    }
+    $lines = linesOf($ext, 'ocb-answered,_X!,');
+    foreach ($lines as $i => $l) {
+        if (strpos($l, 'ext_agi(') !== false && strpos($l, ',accept,') !== false) {
+            ok(strpos($lines[$i - 1], 'ext_set(OCB_OK|0)') !== false, 'before accept: ' . $lines[$i - 1]);
+        }
+    }
+});
+
+test('a caller is put back in their queue even when the script could not run', function () {
+    $ext = dialplanFor([testProfile(3)]);
+    ok($ext->has('ocb-request,back,,ext_goto(1|${QUEUENUM}|ext-queues)'));
+});

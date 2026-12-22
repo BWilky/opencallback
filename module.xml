@@ -66,11 +66,11 @@
 		</table>
 		<table name="opencallback_calls">
 			<field name="id" type="integer" primarykey="true" autoincrement="true"/>
-			<field name="queue" type="string" length="20" default=""/>
+			<field name="queue" type="string" length="80" default=""/>
 			<field name="cbid" type="integer" notnull="false"/>
 			<field name="state" type="string" length="12" default="waiting"/>
-			<field name="uniqueid" type="string" length="40" default=""/>
-			<field name="live_uniqueid" type="string" length="40" default=""/>
+			<field name="uniqueid" type="string" length="150" default=""/>
+			<field name="live_uniqueid" type="string" length="150" default=""/>
 			<field name="channel" type="string" length="100" default=""/>
 			<field name="cidnum" type="string" length="40" default=""/>
 			<field name="cidname" type="string" length="80" default=""/>

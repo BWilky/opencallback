@@ -8,7 +8,8 @@ interface ProviderInterface
 {
     /**
      * @return array ok (bool), sid (string), error (string),
-     *               class ('' | 'optout' | 'landline' | 'error'): what kind of failure it was
+     *               class ('' | 'optout' | 'landline' | 'error' | 'down'): what kind of failure it was;
+     *               'down' means the service itself did not answer
      */
     public function send($from, $to, $body);
 

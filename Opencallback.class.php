@@ -584,10 +584,27 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         return true;
     }
 
-    /** Called by the daemon command once it is running. */
-    public function writePid()
+    private $daemonLock;
+
+    /**
+     * Called by the daemon command as it starts: take the lock that says "the service is me" and
+     * note the process id. Returns false when another copy holds it.
+     */
+    public function lockDaemon()
     {
-        @file_put_contents($this->pidFile(), (string) getmypid());
+        $handle = @fopen($this->pidFile(), 'c+');
+        if (!$handle) {
+            return false;
+        }
+        if (!flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+            return false;
+        }
+        ftruncate($handle, 0);
+        fwrite($handle, (string) getmypid());
+        fflush($handle);
+        $this->daemonLock = $handle; // held until the process ends
+        return true;
     }
 
     public function startFreepbx($output = null)

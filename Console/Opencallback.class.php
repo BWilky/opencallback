@@ -34,11 +34,10 @@ class Opencallback extends Command
         switch ($input->getArgument('action')) {
             case 'daemon':
                 // Runs in the foreground until stopped; "start" puts it in the background.
-                if ($module->daemonPid() && $module->daemonPid() !== getmypid()) {
+                if (!$module->lockDaemon()) {
                     $output->writeln('<error>' . _('The service is already running.') . '</error>');
                     return 1;
                 }
-                $module->writePid();
                 global $amp_conf;
                 $daemon = new \FreePBX\modules\Opencallback\Daemon($amp_conf, '');
                 $daemon->run();

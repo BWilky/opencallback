@@ -38,7 +38,8 @@ class HttpProvider implements ProviderInterface
             $sid = is_array($json) ? (string) ($json['id'] ?? $json['sid'] ?? $json['message_id'] ?? '') : '';
             return ['ok' => true, 'sid' => $sid, 'error' => '', 'class' => ''];
         }
-        return ['ok' => false, 'sid' => '', 'error' => $status ? 'HTTP ' . $status : 'no answer', 'class' => 'error'];
+        return ['ok' => false, 'sid' => '', 'error' => $status ? 'HTTP ' . $status : 'no answer',
+            'class' => ($status === 0 || $status >= 500) ? 'down' : 'error'];
     }
 
     public function fetchInbound($to, $since)

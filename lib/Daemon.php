@@ -64,6 +64,18 @@ class Daemon implements PbxInterface
         $this->stop = true;
     }
 
+    /** Is this a dropped database connection (as opposed to a statement the database refused)? */
+    public static function connectionLost(\PDOException $e)
+    {
+        $code = isset($e->errorInfo[1]) ? (int) $e->errorInfo[1] : 0;
+        return in_array($code, [2002, 2003, 2006, 2013, 1053, 1040], true)
+            || stripos($e->getMessage(), 'gone away') !== false
+            || stripos($e->getMessage(), 'Lost connection') !== false
+            || stripos($e->getMessage(), "Can't connect") !== false
+            || stripos($e->getMessage(), 'Connection refused') !== false
+            || stripos($e->getMessage(), 'No such file or directory') !== false;
+    }
+
     private function connectDb()
     {
         $c = $this->conf;
@@ -123,9 +135,15 @@ class Daemon implements PbxInterface
                 }
                 $this->round();
             } catch (\PDOException $e) {
-                $this->log('database: ' . $e->getMessage() . '; reconnecting');
-                $this->pdo = null;
-                sleep(2);
+                if (self::connectionLost($e)) {
+                    $this->log('database: ' . $e->getMessage() . '; reconnecting');
+                    $this->pdo = null;
+                    sleep(2);
+                } else {
+                    // A statement the database refused. Keep the connection and what is known of the queues.
+                    $this->log('database refused a statement: ' . $e->getMessage());
+                    sleep(1);
+                }
             } catch (\Throwable $e) {
                 $this->log('error: ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
                 sleep(1);
@@ -155,7 +173,14 @@ class Daemon implements PbxInterface
         }
         if ($this->ami && $this->ami->connected()) {
             foreach ($this->ami->read(0.5) as $m) {
-                $this->dispatch($m);
+                try {
+                    $this->dispatch($m);
+                } catch (\PDOException $e) {
+                    if (self::connectionLost($e)) {
+                        throw $e;
+                    }
+                    $this->log('could not record ' . ($m['Event'] ?? 'an answer') . ': ' . $e->getMessage());
+                }
             }
             if ($now - $this->last['sync'] >= self::SYNC_SECONDS) {
                 $this->last['sync'] = $now;

@@ -341,8 +341,12 @@ $scenarios['name: a caller records their name and it is kept for the call back']
         rig_agent('add', '7001');
         rig_agent('pause', '7001');
         rig_call('6045550001', '400', 6, menuKeys('1'), 40);
-        $c = waitState('6045550001', 'held', 60);
-        check($c['recname'] !== null && is_file($c['recname'] . '.wav'), 'the recording was saved (' . $c['recname'] . ')');
+        waitState('6045550001', 'held', 60);
+        $c = waitFor(function () {
+            $c = callOf('6045550001');
+            return ($c && $c['recname'] !== null) ? $c : null;
+        }, 40, 'the place was saved first, then the recorded name was attached');
+        check(is_file($c['recname'] . '.wav'), 'the recording is on disk (' . $c['recname'] . ')');
         rig_agent('unpause', '7001');
         waitState('6045550001', 'requeued', 60);
     } finally {

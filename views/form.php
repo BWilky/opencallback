@@ -76,7 +76,7 @@ $messages = [
 		<?php
 		echo ocb_row('cid', _('Caller ID'), _('Caller ID to show when calling back, like: Sales Callback &lt;6045550100&gt;. Leave empty to use the trunk\'s own.'), ocb_text('cid', $p['cid'], 'maxlength="80"'));
 		echo ocb_row('numprepend', _('Number Prepend'), _('Digits put in front of the number that is called back, for example to pick an outbound route.'), ocb_text('numprepend', $p['numprepend'], 'maxlength="20"'));
-		echo ocb_row('patterns', _('Dial Matches'), _('Number patterns that may be called back, one per line, like NXXNXXXXXX. X is 0-9, Z is 1-9, N is 2-9. Empty allows any full phone number of the country above.'), ocb_textarea('patterns', $p['patterns'], 3));
+		echo ocb_row('patterns', _('Dial Matches'), _('Number patterns that may be called back, one per line, like NXXNXXXXXX. X is 0-9, Z is 1-9, N is 2-9. Empty allows only numbers of the country above (in North America: any +1 number except 900 and 976).'), ocb_textarea('patterns', $p['patterns'], 3));
 		echo ocb_row('forcecid', _('Force CID'), _('Always call back the number the caller rang from, and do not offer to enter another one.'), ocb_yesno('forcecid', $p['forcecid']));
 		echo ocb_row('cbqueue', _('Callback Queue'), _('The queue the caller is put into after they answer the call back.'), ocb_select('cbqueue', $queueChoice, $p['cbqueue']));
 		echo ocb_row('timeout', _('Timeout'), _('How long to let the caller\'s phone ring.'), ocb_number('timeout', $p['timeout'], 5, 300, _('seconds')));

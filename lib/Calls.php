@@ -44,11 +44,37 @@ class Calls
             'armed' => 0, 'attempts' => 0, 'next_attempt_at' => null, 'call_now' => 0, 'notify' => 'confirm',
             'ended_at' => null, 'result' => null, 'reason' => null,
         ];
-        if ($profile['cbqueue'] !== '') {
-            $fields['queue'] = $profile['cbqueue'];
-        }
+        // The place stays in the line of the queue they left; a separate call back queue only
+        // decides where they wait for an agent after picking up.
         $this->store->updateCall($call['id'], $fields);
         $this->store->event($call['id'], 'requested', $via);
+    }
+
+    /** The queue a caller joins after picking up their call back. */
+    public static function targetQueue(array $call, ?array $profile = null)
+    {
+        return ($profile && $profile['cbqueue'] !== '') ? $profile['cbqueue'] : $call['queue'];
+    }
+
+    /**
+     * May this profile call this number back? With dial patterns, whatever they match. Without,
+     * only full numbers of the profile's own country, and not North American pay-per-call codes.
+     */
+    public static function mayCall(array $profile, $number)
+    {
+        $digits = Phone::digits($number);
+        if ($digits === '') {
+            return false;
+        }
+        if (trim($profile['patterns']) !== '') {
+            return Phone::matchesAny($digits, $profile['patterns']);
+        }
+        $code = Phone::callingCode($profile['country']);
+        $e164 = Phone::e164($digits, $profile['country']);
+        if ($e164 === '' || strpos($e164, '+' . $code) !== 0) {
+            return false;
+        }
+        return !($code === '1' && preg_match('/^\+1(900|976)/', $e164));
     }
 
     /**

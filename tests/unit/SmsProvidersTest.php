@@ -74,9 +74,14 @@ test('Twilio: any other failure is a plain error', function () {
     $r = twilio($http)->send('+16045550100', '+16045550001', 'hi');
     ok(!$r['ok']);
     eq('error', $r['class']);
+});
+
+test('Twilio: no answer, or a fault on its side, is told apart as the service being down', function () {
     $r = twilio(new FakeHttp())->send('+16045550100', '+16045550001', 'hi');
-    ok(!$r['ok'], 'a broken answer');
-    eq('error', $r['class']);
+    ok(!$r['ok']);
+    eq('down', $r['class']);
+    $http = (new FakeHttp())->reply(0, 'could not connect');
+    eq('down', twilio($http)->send('+16045550100', '+16045550001', 'hi')['class']);
 });
 
 test('Twilio: received texts can be fetched, newest day only, incoming only', function () {
@@ -140,7 +145,9 @@ test('HTTP provider: anything but a 2xx answer is a failure', function () {
     $p = new HttpProvider(['url' => 'https://sms.example.com/send'], $http);
     $r = $p->send('+16045550100', '+16045550001', 'hi');
     ok(!$r['ok']);
-    eq('error', $r['class']);
+    eq('down', $r['class']);
+    $http = (new FakeHttp())->reply(400, 'bad request');
+    eq('error', (new HttpProvider(['url' => 'https://sms.example.com/send'], $http))->send('+16045550100', '+16045550001', 'hi')['class']);
 });
 
 test('the provider is chosen by the settings', function () {

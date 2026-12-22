@@ -15,8 +15,27 @@ class Store
         'first_text_sent', 'comeback_sent', 'no_texts', 'ended_at', 'created_at', 'updated_at', 'call_id', 'at',
         'delivered', 'received_at', 'processed'];
 
+    /** The longest text each column of a call takes (as in module.xml). */
+    private static $callLimits = ['queue' => 80, 'state' => 12, 'uniqueid' => 150, 'live_uniqueid' => 150, 'channel' => 100,
+        'cidnum' => 40, 'cidname' => 80, 'number' => 20, 'dial' => 40, 'requested_via' => 8, 'lost_reason' => 10,
+        'notify' => 12, 'recname' => 160, 'result' => 20, 'reason' => 120, 'agent' => 80];
+
     private $pdo;
     private $clock;
+
+    /**
+     * Cut text to what its column holds and drop bytes that are not valid UTF-8. Caller ID names
+     * and channel names come from outside; a value the database refuses must never stop the service.
+     */
+    private static function fit(array $fields, array $limits)
+    {
+        foreach ($fields as $key => $value) {
+            if (is_string($value) && isset($limits[$key])) {
+                $fields[$key] = mb_substr(mb_scrub($value, 'UTF-8'), 0, $limits[$key], 'UTF-8');
+            }
+        }
+        return $fields;
+    }
 
     public function __construct(\PDO $pdo, ClockInterface $clock)
     {
@@ -69,7 +88,7 @@ class Store
     public function insertCall(array $fields)
     {
         $now = $this->clock->now();
-        $fields += ['created_at' => $now, 'updated_at' => $now];
+        $fields = self::fit($fields, self::$callLimits) + ['created_at' => $now, 'updated_at' => $now];
         $cols = array_keys($fields);
         $this->run('INSERT INTO opencallback_calls (`' . implode('`,`', $cols) . '`) VALUES (' . self::marks($cols) . ')',
             array_values($fields));
@@ -81,7 +100,7 @@ class Store
         if (!$fields) {
             return;
         }
-        $fields += ['updated_at' => $this->clock->now()];
+        $fields = self::fit($fields, self::$callLimits) + ['updated_at' => $this->clock->now()];
         $set = [];
         foreach (array_keys($fields) as $c) {
             $set[] = "`$c` = ?";
@@ -206,8 +225,9 @@ class Store
 
     public function event($callId, $event, $detail = '')
     {
+        $f = self::fit(['event' => (string) $event, 'detail' => (string) $detail], ['event' => 30, 'detail' => 250]);
         $this->run('INSERT INTO opencallback_events (call_id, at, event, detail) VALUES (?, ?, ?, ?)',
-            [$callId, $this->clock->now(), $event, substr((string) $detail, 0, 250)]);
+            [$callId, $this->clock->now(), $f['event'], $f['detail']]);
     }
 
     public function eventsForCall($callId)
@@ -219,9 +239,12 @@ class Store
 
     public function logText($callId, $direction, $number, $kind, $body, $status, $sid = '', $error = '')
     {
+        $f = self::fit(['number' => (string) $number, 'kind' => (string) $kind, 'body' => (string) $body, 'status' => (string) $status,
+            'sid' => (string) $sid, 'error' => (string) $error],
+            ['number' => 20, 'kind' => 20, 'body' => 2000, 'status' => 20, 'sid' => 64, 'error' => 160]);
         $this->run('INSERT INTO opencallback_texts (call_id, at, direction, number, kind, body, status, sid, error)'
             . ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            [$callId, $this->clock->now(), $direction, $number, $kind, $body, $status, (string) $sid, substr((string) $error, 0, 160)]);
+            [$callId, $this->clock->now(), $direction, $f['number'], $f['kind'], $f['body'], $f['status'], $f['sid'], $f['error']]);
         return (int) $this->pdo->lastInsertId();
     }
 
@@ -319,9 +342,12 @@ class Store
     /** @return bool false when this text was already stored */
     public function inboxAdd($sid, $from, $to, $body, $at)
     {
-        if ($sid === '') {
-            $sid = 'x' . md5($from . '|' . $body . '|' . $at);
+        if ($sid === '' || strlen($sid) > 64) {
+            $sid = 'x' . md5($sid . '|' . $from . '|' . $body . '|' . $at);
         }
+        $f = self::fit(['from' => (string) $from, 'to' => (string) $to, 'body' => (string) $body],
+            ['from' => 20, 'to' => 20, 'body' => 2000]);
+        list($from, $to, $body) = [$f['from'], $f['to'], $f['body']];
         if ($this->run('SELECT id FROM opencallback_inbox WHERE sid = ?', [$sid])->fetchColumn()) {
             return false;
         }
@@ -354,8 +380,9 @@ class Store
 
     public function setSetting($key, $value)
     {
-        $this->run('DELETE FROM opencallback_settings WHERE keyword = ?', [$key]);
-        $this->run('INSERT INTO opencallback_settings (keyword, value) VALUES (?, ?)', [$key, (string) $value]);
+        // One statement, so a reader never finds the setting missing in between.
+        $this->run('INSERT INTO opencallback_settings (keyword, value) VALUES (?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value)',
+            [$key, (string) $value]);
     }
 
     public function settings()

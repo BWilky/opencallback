@@ -34,8 +34,14 @@ class FakePbx implements PbxInterface
 {
     public $calls = [];
 
+    /** true: behave as if the phone system could not be reached */
+    public $refuse = false;
+
     public function originate(array $call)
     {
+        if ($this->refuse) {
+            return false;
+        }
         $this->calls[] = $call;
         return true;
     }
@@ -49,11 +55,20 @@ class FakePbx implements PbxInterface
 class FakeSms implements ProviderInterface
 {
     public $sent = [];
-    /** number => error class to answer with ('optout', 'landline', 'error') */
+    /** number => error class to answer with ('optout', 'landline', 'error', 'down') */
     public $failFor = [];
+
+    /** number => how often a send was tried */
+    public $tries = [];
+    /** called at the start of every send, to stand in for things happening meanwhile */
+    public $onSend = null;
 
     public function send($from, $to, $body)
     {
+        $this->tries[$to] = ($this->tries[$to] ?? 0) + 1;
+        if ($this->onSend) {
+            call_user_func($this->onSend, $to, $body);
+        }
         if (isset($this->failFor[$to])) {
             return ['ok' => false, 'sid' => '', 'error' => 'refused', 'class' => $this->failFor[$to]];
         }
@@ -183,6 +198,8 @@ class Harness
         $texter = new Texter($this->store, $this->sms, $this->clock);
         $this->engine = new Engine($this->store, $this->pbx, $texter, $this->clock);
         $this->flow = new Flow($this->store, $this->clock);
+        // Most tests want the call back straight away; the pause after saving has its own tests.
+        $this->flow->settleSeconds = 0;
         $this->line[$queue] = [];
         $this->members[$queue] = [];
         $this->agents(1);
@@ -232,6 +249,8 @@ class Harness
 
     public $cids = [];
     public $joined = [];
+    /** unique id => queue priority, as the queue reports it */
+    public $prio = [];
 
     private function drop($uid)
     {
@@ -277,7 +296,7 @@ class Harness
                 $callers[] = ['uniqueid' => $uid, 'position' => $i + 1,
                     'wait' => $this->clock->now() - $this->joined[$uid],
                     'cidnum' => $this->cids[$uid][0], 'cidname' => $this->cids[$uid][1],
-                    'channel' => 'PJSIP/trunk-' . $uid, 'priority' => 0];
+                    'channel' => 'PJSIP/trunk-' . $uid, 'priority' => $this->prio[$uid] ?? 0];
             }
             $this->engine->syncQueue($q, $callers, $this->members[$q] ?? []);
         }

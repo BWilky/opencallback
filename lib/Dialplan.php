@@ -80,6 +80,7 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_answer());
         $ext->add($c, $e, '', new \ext_set('OCB_TRIES', '0'));
         $ext->add($c, $e, '', new \ext_gosub('1', '${OCB_ID}', 'ocb-prompts'));
+        $ext->add($c, $e, '', new \ext_set('OCB_OK', '0'));
         $ext->add($c, $e, '', new \ext_agi('opencallback.agi,request-init,${OCB_ID},${QUEUENUM},${QUEUEJOINTIME}'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1"]', 'unavailable,1'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_DIAL}" = ""]', '${IF($["${OCB_OTHER}" = "1"]?enter:unavailable)},1'));
@@ -98,21 +99,26 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_gotoif('$[${OCB_TRIES} > 4]', 'back,1'));
         $ext->add($c, $e, '', new \ext_read('OCB_ENTERED', '${OCB_P_NUMBER}', '20', '', '1', '8'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_ENTERED}" = "" | "${OCB_ENTERED}" = "*"]', 'back,1'));
+        $ext->add($c, $e, '', new \ext_set('OCB_NUMOK', '0'));
         $ext->add($c, $e, '', new \ext_agi('opencallback.agi,request-number,${OCB_SESSION},${OCB_ENTERED}'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_NUMOK}" = "1"]', 's,confirm'));
         $ext->add($c, $e, '', new \ext_playback('${OCB_P_INVALID}'));
         $ext->add($c, $e, '', new \ext_goto('1'));
 
+        // Save the place first. Whatever happens after this (a name being recorded, a hang-up), it is kept.
         $e = 'commit';
         $ext->add($c, $e, '', new \ext_set('OCB_RECFILE', ''));
-        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_RECORD}" != "1"]', 'save'));
+        $ext->add($c, $e, '', new \ext_set('OCB_OK', '0'));
+        $ext->add($c, $e, '', new \ext_agi('opencallback.agi,request-commit,${OCB_SESSION},${OCB_DIAL}'));
+        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1"]', 'unavailable,1'));
+        $ext->add($c, $e, '', new \ext_set('OCB_SAVED', '1'));
+        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_RECORD}" != "1"]', 'thanks'));
         $ext->add($c, $e, '', new \ext_playback('${OCB_P_NAME}'));
         $ext->add($c, $e, '', new \ext_set('OCB_RECFILE', '${ASTSPOOLDIR}/opencallback/${OCB_SESSION}-${EPOCH}'));
         $ext->add($c, $e, '', new \ext_record('${OCB_RECFILE}.wav,3,10,k'));
-        $ext->add($c, $e, 'save', new \ext_agi('opencallback.agi,request-commit,${OCB_SESSION},${OCB_DIAL},${OCB_RECFILE}'));
-        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1"]', 'unavailable,1'));
-        $ext->add($c, $e, '', new \ext_set('OCB_SAVED', '1'));
-        $ext->add($c, $e, '', new \ext_playback('${OCB_P_CONFIRMED}'));
+        $ext->add($c, $e, '', new \ext_agi('opencallback.agi,request-name,${OCB_SESSION},${OCB_RECFILE}'));
+        $ext->add($c, $e, '', new \ext_set('OCB_RECFILE', ''));
+        $ext->add($c, $e, 'thanks', new \ext_playback('${OCB_P_CONFIRMED}'));
         $ext->add($c, $e, '', new \ext_hangup());
 
         $e = 'unavailable';
@@ -121,19 +127,30 @@ class Dialplan
 
         // Back into the queue, at the place they had.
         $e = 'back';
-        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_SESSION}" = "" | "${OCB_QUEUE}" = ""]', 'hang'));
+        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_SESSION}" = "" | "${OCB_QUEUE}" = ""]', 'plain'));
+        $ext->add($c, $e, '', new \ext_set('OCB_OK', '0'));
         $ext->add($c, $e, '', new \ext_agi('opencallback.agi,return,${OCB_SESSION}'));
-        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1" | "${OCB_QUEUE}" = ""]', 'hang'));
+        $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1" | "${OCB_QUEUE}" = ""]', 'plain'));
         $ext->add($c, $e, '', new \ext_playback('${OCB_P_RETURNING}'));
         $ext->add($c, $e, '', new \ext_set('VQ_POSITION', '${OCB_POSITION}'));
         $ext->add($c, $e, '', new \ext_set('VQ_JOINMSG', '0'));
         $ext->add($c, $e, '', new \ext_set('OCB_SKIPJOIN', '1'));
+        $ext->add($c, $e, '', new \ext_set('OCB_SAVED', '1'));
         $ext->add($c, $e, '', new \ext_goto('1', '${OCB_QUEUE}', 'ext-queues'));
+        // The script could not be asked (or had no answer): do not drop the caller. Without a saved
+        // place they join at the back, which is still better than a dead line.
+        $ext->add($c, $e, 'plain', new \ext_gotoif('$["${QUEUENUM}" = ""]', 'hang'));
+        $ext->add($c, $e, '', new \ext_set('VQ_JOINMSG', '0'));
+        $ext->add($c, $e, '', new \ext_set('OCB_SAVED', '1'));
+        $ext->add($c, $e, '', new \ext_goto('1', '${QUEUENUM}', 'ext-queues'));
         $ext->add($c, $e, 'hang', new \ext_hangup());
 
         // Hung up in the menu without saving: treat it like any call lost while waiting.
         $ext->add($c, 'h', '', new \ext_execif('$["${OCB_SAVED}" != "1" & "${OCB_SESSION}" != ""]', 'AGI',
             'opencallback.agi,menu-hangup,${OCB_SESSION}'));
+        // Hung up while saying their name: keep what was recorded.
+        $ext->add($c, 'h', '', new \ext_execif('$["${OCB_SAVED}" = "1" & "${OCB_RECFILE}" != ""]', 'AGI',
+            'opencallback.agi,request-name,${OCB_SESSION},${OCB_RECFILE}'));
     }
 
     /** The two ends of a call back. */
@@ -155,6 +172,7 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_noop('Open Queue Callback: call ${EXTEN} picked up'));
         $ext->add($c, $e, '', new \ext_set('OCB_SESSION', '${EXTEN}'));
         $ext->add($c, $e, '', new \ext_set('OCB_HANDLED', '0'));
+        $ext->add($c, $e, '', new \ext_set('OCB_OK', '0'));
         $ext->add($c, $e, '', new \ext_agi('opencallback.agi,answered,${OCB_SESSION}'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1"]', 'handled'));
         $ext->add($c, $e, '', new \ext_gosub('1', '${OCB_CBID}', 'ocb-prompts'));
@@ -166,7 +184,8 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_KEY}" = "1"]', 'accept'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_KEY}" = "2"]', 'decline'));
         $ext->add($c, $e, '', new \ext_goto('again'));
-        $ext->add($c, $e, 'accept', new \ext_agi('opencallback.agi,accept,${OCB_SESSION}'));
+        $ext->add($c, $e, 'accept', new \ext_set('OCB_OK', '0'));
+        $ext->add($c, $e, '', new \ext_agi('opencallback.agi,accept,${OCB_SESSION}'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1"]', 'handled'));
         $ext->add($c, $e, '', new \ext_set('OCB_HANDLED', '1'));
         $ext->add($c, $e, '', new \ext_set('CALLERID(num)', '${OCB_CNUM}'));
@@ -193,6 +212,7 @@ class Dialplan
         $c = 'ocb-join';
         $e = 's';
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_SKIPJOIN}" = "1"]', 'skip'));
+        $ext->add($c, $e, '', new \ext_set('OCB_FOUND', '0'));
         $ext->add($c, $e, '', new \ext_agi('opencallback.agi,join,${ARG1}'));
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_FOUND}" != "1"]', 'out'));
         $ext->add($c, $e, '', new \ext_set('VQ_POSITION', '${OCB_POSITION}'));

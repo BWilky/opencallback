@@ -72,16 +72,23 @@ class Engine extends Calls
     }
 
     /** Make sure a caller on the line has a record. Returns its id. */
-    private function track($queue, $uniqueid, $position, $cidnum, $cidname, $channel, $priority, $joinedAt)
+    private function track($queue, $uniqueid, $position, $cidnum, $cidname, $channel, $priority, $joinedAt, $priorityKnown = false)
     {
         $now = $this->clock->now();
         $call = $this->store->callByLive($uniqueid);
         if ($call && in_array($call['state'], ['waiting', 'requeued'], true)) {
-            $this->known[$uniqueid] = true;
             $this->seen[$call['id']] = $now;
+            $fields = [];
             if ($call['queue'] !== $queue || $call['channel'] === '') {
-                $this->store->updateCall($call['id'], ['queue' => $queue, 'channel' => (string) $channel]);
+                $fields = ['queue' => $queue, 'channel' => (string) $channel];
             }
+            if ($priorityKnown && $call['priority'] !== $priority) {
+                $fields['priority'] = $priority;
+            }
+            if ($fields) {
+                $this->store->updateCall($call['id'], $fields);
+            }
+            $this->known[$uniqueid] = ['id' => $call['id'], 'prio' => $priorityKnown ? $priority : $call['priority']];
             return $call['id'];
         }
         $linked = $this->store->queueProfile($queue);
@@ -94,7 +101,7 @@ class Engine extends Calls
             'joined_at' => $joinedAt, 'position' => $position, 'first_position' => $position,
         ]);
         $this->store->event($id, 'joined', 'queue ' . $queue . ', place ' . $position);
-        $this->known[$uniqueid] = true;
+        $this->known[$uniqueid] = ['id' => $id, 'prio' => $priority];
         $this->seen[$id] = $now;
         // They rang in again without the queue hook: an older saved place for them is no use now.
         foreach ($this->store->activeForNumber($number) as $old) {
@@ -178,9 +185,14 @@ class Engine extends Calls
         }
         $this->queues[$queue] = ['order' => $order, 'members' => $members, 'at' => $now];
         foreach ($callers as $c) {
+            $priority = (int) ($c['priority'] ?? 0);
             if (empty($this->known[$c['uniqueid']])) {
                 $this->track($queue, $c['uniqueid'], (int) $c['position'], $c['cidnum'] ?? '', $c['cidname'] ?? '',
-                    $c['channel'] ?? '', (int) ($c['priority'] ?? 0), $now - (int) ($c['wait'] ?? 0));
+                    $c['channel'] ?? '', $priority, $now - (int) ($c['wait'] ?? 0), true);
+            } elseif ($this->known[$c['uniqueid']]['prio'] !== $priority) {
+                // The news of a caller joining does not carry their queue priority; the full picture does.
+                $this->store->updateCall($this->known[$c['uniqueid']]['id'], ['priority' => $priority]);
+                $this->known[$c['uniqueid']]['prio'] = $priority;
             }
         }
     }
@@ -243,20 +255,7 @@ class Engine extends Calls
         foreach ($entries as $e) {
             $byId[$e['id']] = $e;
         }
-        $free = 0;
-        $logged = 0;
-        foreach ($snap ? $snap['members'] : [] as $m) {
-            if (!empty($m['paused'])) {
-                continue;
-            }
-            $status = (int) $m['status'];
-            if (in_array($status, [1, 2, 3, 6, 7, 8], true)) {
-                $logged++;
-            }
-            if ($status === 1 && empty($m['incall'])) {
-                $free++;
-            }
-        }
+        list($free, $logged) = $this->agentsOf($queue, $now);
         $started = 0;
         $numbersAhead = [];
         foreach ($line->order() as $id) {
@@ -299,12 +298,39 @@ class Engine extends Calls
         }
     }
 
+    /** A queue's agents as last seen: [free, logged in and not paused, whether that picture is current]. */
+    private function agentsOf($queue, $now)
+    {
+        $snap = $this->queues[$queue] ?? null;
+        $free = 0;
+        $logged = 0;
+        foreach ($snap ? $snap['members'] : [] as $m) {
+            if (!empty($m['paused'])) {
+                continue;
+            }
+            $status = (int) $m['status'];
+            if (in_array($status, [1, 2, 3, 6, 7, 8], true)) {
+                $logged++;
+            }
+            if ($status === 1 && empty($m['incall'])) {
+                $free++;
+            }
+        }
+        return [$free, $logged, $snap && $now - $snap['at'] <= self::SNAPSHOT_SECONDS];
+    }
+
     /** @return bool true when a call back was started */
     private function tickHeld(array $c, array $p, $place, $rank, $fresh, $free, $logged, $now)
     {
         if ($p['max_hold_minutes'] > 0 && $c['requested_at'] && $now - $c['requested_at'] >= $p['max_hold_minutes'] * 60) {
             $this->close($c, 'expired', 'not reached within ' . $p['max_hold_minutes'] . ' min', 'expired');
             return false;
+        }
+        $target = self::targetQueue($c, $p);
+        if ($target !== $c['queue']) {
+            // The place is in the queue they left; the agents who will take them are in the call back queue.
+            list($free, $logged, $targetFresh) = $this->agentsOf($target, $now);
+            $fresh = $fresh && $targetFresh;
         }
         if (!$fresh) {
             return false;
@@ -324,34 +350,42 @@ class Engine extends Calls
             }
         }
         if ($due) {
-            $this->startCall($c, $p, $place, $now);
-            return true;
+            return $this->startCall($c, $p, $place, $now);
         }
-        if (!$c['no_texts'] && empty($c['twice']) && TextRules::saved($c, $place, $p, $now)) {
+        if (!$c['no_texts'] && empty($c['twice']) && ($this->textRetry[$c['id']] ?? 0) <= $now
+            && TextRules::saved($c, $place, $p, $now)) {
             $this->textCounted($c, $p, 'cb_moving', $place, $now);
         }
         return false;
     }
 
+    /** @return bool true when the phone system took the call */
     private function startCall(array $c, array $p, $place, $now)
     {
+        // Look again: the phone menu steps may have changed this call since the round began
+        // (the caller rang back in, or cancelled).
+        $c = $this->store->call($c['id']);
+        if (!$c || $c['state'] !== 'held') {
+            return false;
+        }
         $attempt = $c['attempts'] + 1;
+        $dial = $p['numprepend'] . Phone::dialString($c['dial'], $p['dial_format'], $p['country']);
+        $ok = $this->pbx->originate([
+            'session' => $c['id'], 'attempt' => $attempt, 'dial' => $dial, 'cid' => $p['cid'],
+            'timeout' => $p['timeout'], 'context' => $p['dial_context'], 'queue' => self::targetQueue($c, $p),
+        ]);
+        if (!$ok) {
+            // Nothing was dialled, so nothing is counted or said; the next round tries again.
+            $this->log('call back ' . $c['id'] . ': the phone system did not take the call');
+            return false;
+        }
         $this->store->updateCall($c['id'], ['state' => 'calling', 'attempts' => $attempt, 'call_started_at' => $now,
             'answered_at' => null, 'call_now' => 0, 'next_attempt_at' => null, 'notify' => null]);
-        $dial = $p['numprepend'] . Phone::dialString($c['dial'], $p['dial_format'], $p['country']);
         $this->store->event($c['id'], 'calling', 'try ' . $attempt . ', dialling ' . $dial);
         if (!$c['no_texts']) {
             $this->text($c, $p, 'cb_calling', ['place' => $place]);
         }
-        $ok = $this->pbx->originate([
-            'session' => $c['id'], 'attempt' => $attempt, 'dial' => $dial, 'cid' => $p['cid'],
-            'timeout' => $p['timeout'], 'context' => $p['dial_context'], 'queue' => $c['queue'],
-        ]);
-        if (!$ok) {
-            $c['attempts'] = $attempt;
-            $c['state'] = 'calling';
-            $this->attemptFailed($c, 'the phone system did not take the call');
-        }
+        return true;
     }
 
     private function tickLost(array $c, $p, $place, $now)
@@ -485,12 +519,14 @@ class Engine extends Calls
                     $this->store->updateCall($call['id'], ['armed' => 0]);
                     $this->text($call, $p, 'cancelled');
                 }
-            } elseif ($p['sms_callback']) {
+            } elseif ($p['sms_callback'] && self::mayCall($p, $call['dial'])) {
                 $this->store->updateCall($call['id'], ['armed' => 1]);
                 $this->text($call, $p, 'armed');
             }
         } elseif ($state === 'lost') {
-            if ($command === 'callback' || $command === 'now') {
+            if (($command === 'callback' || $command === 'now') && !self::mayCall($p, $call['dial'])) {
+                $this->text($call, $p, 'status');
+            } elseif ($command === 'callback' || $command === 'now') {
                 $this->hold($call, $p, 'lost', $command === 'now' ? ['call_now' => 1, 'notify' => null] : []);
             } elseif ($command === 'cancel') {
                 $this->close($call, 'cancelled', 'cancelled by text');
