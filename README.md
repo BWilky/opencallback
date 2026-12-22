@@ -36,6 +36,12 @@ fwconsole reload
 fwconsole opencallback start
 ```
 
+Or make a package and upload it under Admin > Module Admin > Upload Modules:
+
+```sh
+git archive --format=tar.gz --prefix=opencallback/ -o opencallback-0.9.0.tar.gz HEAD
+```
+
 The service starts with FreePBX from then on, and a job checks every minute that it is running.
 
 ## Set up
