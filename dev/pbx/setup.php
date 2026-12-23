@@ -79,6 +79,22 @@ exten => _X.,1,NoOp(pretend caller ${OCBT_CID} to queue ${EXTEN})
  same => n,Set(CALLERID(name)=${OCBT_NAME})
  same => n,Goto(ext-queues,${EXTEN},1)
 
+[ocbtest-front]
+; the same, but the caller is routed to the Front of queue destination
+exten => _X.,1,NoOp(pretend caller ${OCBT_CID} to the front of queue ${EXTEN})
+ same => n,Set(CALLERID(num)=${OCBT_CID})
+ same => n,Set(CALLERID(name)=${OCBT_NAME})
+ same => n,Goto(ocb-front,${EXTEN},1)
+
+[ocbtest-idle]
+; a pretend caller whose call is live but in no queue (talking to someone, say)
+exten => _X.,1,NoOp(pretend caller ${OCBT_CID}, live and in no queue)
+ same => n,Set(CALLERID(num)=${OCBT_CID})
+ same => n,Set(CALLERID(name)=${OCBT_NAME})
+ same => n,Answer()
+ same => n,Wait(600)
+ same => n,Hangup()
+
 [ocbtest-caller]
 ; the human side: waits, presses keys (w = half a second), waits, hangs up
 exten => s,1,Answer()

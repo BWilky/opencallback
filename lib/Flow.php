@@ -132,7 +132,8 @@ class Flow extends Calls
         $this->store->updateCall($call['id'], ['state' => 'requeued', 'live_uniqueid' => $uniqueid, 'ended_at' => null,
             'result' => null, 'reason' => null]);
         $this->store->event($call['id'], 'returned', 'went back to the queue at place ' . $position);
-        return ['ok' => true, 'queue' => $call['queue'], 'position' => $position];
+        // The queue only honours a position as far as priority allows, so theirs goes with them.
+        return ['ok' => true, 'queue' => $call['queue'], 'position' => $position, 'prio' => (int) $call['priority']];
     }
 
     /** The person we called back picked up. */
@@ -161,8 +162,8 @@ class Flow extends Calls
             'call_now' => 0, 'next_attempt_at' => null, 'queue' => $queue]);
         $this->store->event($call['id'], 'accepted', 'joining queue ' . $queue . ' at place ' . $position);
         $name = $call['cidname'] !== '' ? $call['cidname'] : $call['dial'];
-        return ['ok' => true, 'queue' => $queue, 'position' => $position, 'cidnum' => $call['dial'],
-            'cidname' => trim(($profile ? $profile['cid_prefix'] : '') . $name)];
+        return ['ok' => true, 'queue' => $queue, 'position' => $position, 'prio' => (int) $call['priority'],
+            'cidnum' => $call['dial'], 'cidname' => trim(($profile ? $profile['cid_prefix'] : '') . $name)];
     }
 
     /** They said they no longer need the call. */
@@ -188,28 +189,69 @@ class Flow extends Calls
     /**
      * A call is about to enter a queue. If this caller has a saved place there, take it up.
      *
-     * @return array found, and when found: position, session, welcome
+     * A call may arrive "placed": through the Front of queue destination ($placed "front"), or put
+     * in by a command ($placed "put", with the priority that command worked out). And any call may
+     * carry a queue priority of its own.
+     *
+     * @param int|string $prio    the call's QUEUE_PRIO as the dialplan has it
+     * @param string     $placed  front | put | ''
+     * @param string     $by      a name for the record, when it was put in
+     * @return array found, session (when a record exists), prio (the QUEUE_PRIO to set; '' to
+     *               leave it as it is), and when found: position, welcome
      */
-    public function queueJoin($queue, $uniqueid, $cidnum)
+    public function queueJoin($queue, $uniqueid, $cidnum, $prio = 0, $placed = '', $by = '', $cidname = '', $channel = '')
     {
+        $queue = (string) $queue;
+        $prio = (int) $prio;
+        $placed = in_array($placed, ['front', 'put'], true) ? $placed : '';
+        $by = self::cleanName($by);
+        $how = $placed === 'front' ? 'sent to the front' : ('put in' . ($by !== '' ? ' by ' . $by : ''));
         $linked = $this->store->queueProfile($queue);
         $country = $linked ? $linked['country'] : $this->store->setting('country', 'US');
         $number = Phone::e164($cidnum, $country);
-        foreach ($this->store->activeForNumber($number) as $call) {
-            if ($call['queue'] !== (string) $queue || !in_array($call['state'], ['lost', 'held', 'calling'], true)) {
-                continue;
-            }
+        $call = $this->savedPlace($number, $queue);
+        if ($call) {
             $profile = $this->profileFor($call);
-            if ($call['state'] === 'lost' && $profile && !$profile['rescue_rejoin']) {
-                continue;
+            if ($placed !== '') {
+                $call['priority'] = $placed === 'front' ? $this->frontPriority($queue, $call['id']) : $prio;
+                $this->store->updateCall($call['id'], ['priority' => $call['priority']]);
             }
             $position = $this->insertPosition($call, $queue);
             $this->store->updateCall($call['id'], ['state' => 'requeued', 'live_uniqueid' => $uniqueid, 'ended_at' => null,
                 'call_now' => 0, 'next_attempt_at' => null, 'notify' => null]);
-            $this->store->event($call['id'], 'returned', 'called in again; back at place ' . $position);
-            return ['found' => true, 'position' => $position, 'session' => $call['id'],
-                'welcome' => $profile ? (int) $profile['welcome_back'] : 0];
+            if ($placed !== '') {
+                $this->store->event($call['id'], 'placed', $how . '; saved place taken up');
+            } else {
+                $this->store->event($call['id'], 'returned', 'called in again; back at place ' . $position);
+            }
+            return ['found' => true, 'position' => $position, 'session' => $call['id'], 'prio' => (int) $call['priority'],
+                'welcome' => ($profile && $placed === '') ? (int) $profile['welcome_back'] : 0];
         }
-        return ['found' => false];
+        if ($placed === '' && $prio === 0) {
+            return ['found' => false, 'prio' => ''];
+        }
+        // Not at the back of the line: give the call its record now, so the true line is right
+        // before the service next gets a full picture of the queue.
+        if ($placed === 'front') {
+            $prio = $this->frontPriority($queue, 'new');
+        }
+        $id = $this->store->insertCall([
+            'queue' => $queue, 'state' => 'waiting', 'uniqueid' => $uniqueid, 'live_uniqueid' => $uniqueid,
+            'channel' => (string) $channel, 'cidnum' => (string) $cidnum, 'cidname' => (string) $cidname,
+            'number' => $number, 'dial' => Phone::digits($cidnum), 'priority' => $prio, 'joined_at' => $this->clock->now(),
+        ]);
+        $this->store->event($id, 'joined', 'queue ' . $queue);
+        if ($placed !== '') {
+            $this->store->event($id, 'placed', $how);
+        }
+        // What the service does when it first sees a caller; it will find this record already there.
+        $this->closeOlderPlaces($number, $queue, $id);
+        return ['found' => false, 'session' => $id, 'prio' => $placed !== '' ? $prio : ''];
+    }
+
+    /** The priority that puts an entry behind the callers already sent to the front of a queue. */
+    private function frontPriority($queue, $id)
+    {
+        return MovePlan::plan($this->lineRows($queue), $id, 'front')['prio'];
     }
 }

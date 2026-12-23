@@ -6,13 +6,22 @@ if (!defined('FREEPBX_IS_AUTH')) {
     die('No direct script access allowed');
 }
 
-/** The destinations this module offers: one per profile. */
+/**
+ * The destinations this module offers: one per profile (ask for a call back), and one per watched
+ * queue that sends a call to the front of that queue.
+ */
 function opencallback_destinations()
 {
     $out = [];
-    foreach (\FreePBX::Opencallback()->profiles() as $p) {
+    $module = \FreePBX::Opencallback();
+    foreach ($module->profiles() as $p) {
         $out[] = ['destination' => 'opencallback,' . $p['id'] . ',1', 'description' => $p['name'],
             'category' => _('Open Queue Callback'), 'id' => 'opencallback'];
+    }
+    foreach ($module->frontQueues() as $queue => $name) {
+        $out[] = ['destination' => 'ocb-front,' . $queue . ',1',
+            'description' => sprintf(_('Front of queue %s'), $queue . ($name !== '' ? ' (' . $name . ')' : '')),
+            'category' => _('Open Queue Callback: front of the queue'), 'id' => 'opencallback'];
     }
     return $out;
 }
@@ -24,6 +33,14 @@ function opencallback_getdest($id)
 
 function opencallback_getdestinfo($dest)
 {
+    if (strncmp(trim((string) $dest), 'ocb-front,', 10) === 0) {
+        $queue = explode(',', trim((string) $dest))[1] ?? '';
+        if (!array_key_exists($queue, \FreePBX::Opencallback()->frontQueues())) {
+            return [];
+        }
+        return ['description' => sprintf(_('Open Queue Callback: front of queue %s'), $queue),
+            'edit_url' => 'config.php?display=opencallback'];
+    }
     if (strncmp(trim((string) $dest), 'opencallback,', 13) !== 0) {
         return false;
     }

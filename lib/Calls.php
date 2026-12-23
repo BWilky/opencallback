@@ -6,6 +6,11 @@ namespace FreePBX\modules\Opencallback;
  */
 class Calls
 {
+    /** How long after a call ended its place can still be given back by hand ("their old place"). */
+    const OLD_WINDOW_SECONDS = 14400;
+    /** The longest name kept for whoever moved a caller. */
+    const NAME_LENGTH = 40;
+
     protected $store;
     protected $clock;
 
@@ -149,10 +154,136 @@ class Calls
         return $entries;
     }
 
+    /**
+     * The true line for one queue, front to back: each row has id, prio, real (on the line now),
+     * place, state and call (the saved record).
+     */
+    public function lineRows($queue, ?array $present = null)
+    {
+        return self::rowsOf($this->lineEntries($queue, $present));
+    }
+
+    /** The same rows, from entries as lineEntries() gives them. */
+    public static function rowsOf(array $entries)
+    {
+        $byId = [];
+        foreach ($entries as $e) {
+            $byId[$e['id']] = $e;
+        }
+        $line = Line::build($entries);
+        $rows = [];
+        foreach ($line->order() as $id) {
+            $e = $byId[$id];
+            $rows[] = ['id' => $id, 'prio' => (int) $e['prio'], 'real' => (bool) $e['real'], 'place' => $line->place($id),
+                'state' => $e['state'], 'call' => $e['call']];
+        }
+        return $rows;
+    }
+
+    /**
+     * A name from outside, made safe to store, to hand to the dialplan and to send on: letters,
+     * digits, spaces and _ . @ - only, at most NAME_LENGTH characters.
+     */
+    public static function cleanName($name)
+    {
+        $text = (string) $name;
+        $clean = @preg_replace('/[^\p{L}\p{N} _.@-]+/u', ' ', $text);
+        if ($clean === null) {
+            // Not valid UTF-8: keep to plain letters.
+            $clean = preg_replace('/[^A-Za-z0-9 _.@-]+/', ' ', $text);
+        }
+        $clean = trim(preg_replace('/ +/', ' ', $clean));
+        return trim(mb_substr($clean, 0, self::NAME_LENGTH, 'UTF-8'));
+    }
+
+    /**
+     * The earlier call whose place a caller would still have, had they never left the line: for
+     * someone who fell out and rang back after their saved place had run out.
+     *
+     * Going back from the most recent finished call of this number to this queue, stop at the
+     * first one an agent answered. Of the ones before that stop, it is the one that joined first:
+     * someone cut off twice gets the place of their first call.
+     *
+     * @param int $exceptId the call they are on now
+     * @return array|null the call's record
+     */
+    public function oldCall($number, $queue, $exceptId = 0)
+    {
+        $old = null;
+        $since = $this->clock->now() - self::OLD_WINDOW_SECONDS;
+        foreach ($this->store->endedCalls($number, $queue, $since) as $c) {
+            if ($c['id'] === (int) $exceptId) {
+                continue;
+            }
+            if ($c['state'] === 'done') {
+                break;
+            }
+            if ($old === null || $c['joined_at'] < $old['joined_at']) {
+                $old = $c;
+            }
+        }
+        return $old;
+    }
+
+    /**
+     * Where an old call would be in the line as it is now.
+     *
+     * @param array $entries  the line's entries, as lineEntries() gives them
+     * @param mixed $exceptId the entry of the call they are on now, which is left out
+     * @return int the place
+     */
+    public function oldPlace(array $old, array $entries, $exceptId = null)
+    {
+        $rest = [];
+        foreach ($entries as $e) {
+            if ($exceptId === null || $e['id'] !== $exceptId) {
+                $rest[] = $e;
+            }
+        }
+        $rest[] = ['id' => 'old', 'seq' => (int) $old['id'], 'real' => false, 'pos' => null, 'prio' => (int) $old['priority'],
+            'joined' => (int) $old['joined_at'], 'state' => 'lost'];
+        return Line::build($rest)->place('old');
+    }
+
     protected static function entryFor(array $call)
     {
         return ['id' => $call['id'], 'seq' => $call['id'], 'real' => false, 'pos' => null, 'prio' => $call['priority'],
             'joined' => $call['joined_at'], 'state' => $call['state']];
+    }
+
+    /**
+     * The saved place a caller with this number takes up when they enter this queue again: one
+     * kept after a lost call (unless its profile does not give places back for ringing in), one
+     * waiting for a call back, or a call back that is ringing.
+     *
+     * @return array|null the call's record
+     */
+    public function savedPlace($number, $queue)
+    {
+        foreach ($this->store->activeForNumber($number) as $call) {
+            if ($call['queue'] !== (string) $queue || !in_array($call['state'], ['lost', 'held', 'calling'], true)) {
+                continue;
+            }
+            $profile = $this->profileFor($call);
+            if ($call['state'] === 'lost' && $profile && !$profile['rescue_rejoin']) {
+                continue;
+            }
+            return $call;
+        }
+        return null;
+    }
+
+    /**
+     * A caller is in this queue on a new call of their own: places still being kept for the same
+     * number there are no use now.
+     */
+    public function closeOlderPlaces($number, $queue, $exceptId)
+    {
+        foreach ($this->store->activeForNumber($number) as $old) {
+            if ($old['id'] !== $exceptId && $old['queue'] === (string) $queue && in_array($old['state'], ['lost', 'held'], true)) {
+                $this->close($old, 'cancelled', 'called in again');
+            }
+        }
     }
 
     /** Where in the queue itself this caller should go back in. */

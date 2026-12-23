@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.11.0
+
+- **Move callers in the line.** Another program, or the command line, can move a caller on hold or
+  a saved place to the front or to any place in the line, and can put a live call that is not in
+  the queue into it at a place. The caller never leaves the queue: the hold music carries on, the
+  time they have waited is kept, and nothing is written to the queue's log. The module has no
+  screen for this; it takes commands over the Asterisk Manager Interface and from
+  `fwconsole opencallback move`, `put` and `line`. Commands are off until switched on in Settings.
+- **Their old place.** Someone who was cut off and rang back after their saved place had run out
+  can be put where they would be now, with one command (`old`).
+- **Front of queue destination.** Each queue with a profile gets a destination that sends a call
+  to the front of that queue, for an inbound route, an IVR option or a transfer.
+- A caller's queue priority now travels with them when they come back into a queue (after a lost
+  call, from the call back menu, or after a call back), so a caller who was moved keeps their place.
+- A caller who comes back on a new call now has that call's channel in their record.
+- **Security.** A message from the phone system's control link that gives a field twice is now
+  read by its first value. Before, a program allowed only to send user events over that link could
+  pass one off as queue news (a caller leaving, an agent answering) and so make the service text or
+  close a caller. This has been so since 0.9.0; if you give other programs such access, update.
+
+Moving a caller who is on hold needs Asterisk 18.20, 20.5, or 21 and later. On an older Asterisk
+the module says so and changes nothing; the destination, putting a call in at the front or the
+back, and moving a saved place to the front work on any version.
+
+Tried on a FreePBX 17 / Asterisk 22 test system with simulated callers (twelve scenarios with real
+calls between them, in `dev/pbx/moves.php`), and by its unit tests. Not yet tried: Asterisk 18 or
+20, FreePBX 16, a real phone line, and putting in a call that is talking to an agent.
+
 ## 0.10.0
 
 - **Say their place in line.** The module can tell callers on hold their true place, counting the
@@ -16,8 +44,10 @@ After the release, the nine real-phone scenarios in `dev/twilio/` passed with th
 calls and texts between Twilio numbers, covering lost calls, call backs from the queue menu and by
 text reply, place-in-line texts, declined, missed and unanswered call backs, and STOP.
 
-Not yet tried: the spoken place on a real phone line, FreePBX 16, and queues that ring instead of
-playing hold music.
+On 2026-12-22 the spoken place was heard on a real phone line, and five real callers at once, one
+with a saved place and one cut off and back, were answered in the order they rang. Agents were
+simulated. Not yet tried: FreePBX 16, queues that ring instead of playing hold music, and a phone
+system in daily use.
 
 ## 0.9.0
 

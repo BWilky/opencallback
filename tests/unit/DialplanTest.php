@@ -29,8 +29,14 @@ class FakeExt
         $this->lines[] = $context . ',' . $exten . ',' . $label . ',' . get_class($command) . '(' . implode('|', $command->args) . ')';
     }
 
+    /** queues FreePBX no longer has: hooking one fails, as it does in FreePBX */
+    public $gone = [];
+
     public function splice($context, $exten, $priority, $command)
     {
+        if (in_array((string) $exten, $this->gone, true)) {
+            throw new Exception('no such extension');
+        }
         $this->lines[] = 'SPLICE ' . $context . ',' . $exten . ',' . $priority . ',' . get_class($command) . '(' . implode('|', $command->args) . ')';
     }
 
@@ -114,6 +120,46 @@ test('a profile that forces the caller\'s own number does not offer another', fu
 test('linked queues get a step that takes up a saved place, with their profile', function () {
     $ext = dialplanFor([testProfile(3)], ['400' => 3]);
     ok($ext->has('SPLICE ext-queues,400,1,ext_gosub(1|s|ocb-join|400,3)'));
+});
+
+test('a call\'s priority travels with it into the queue', function () {
+    $ext = dialplanFor([testProfile(3)], ['400' => 3]);
+    $carry = 'ext_execif($["${OCB_PRIO}" != ""]|Set|QUEUE_PRIO=${OCB_PRIO})';
+    $join = linesOf($ext, 'ocb-join,s,');
+    $at = [];
+    foreach ($join as $i => $l) {
+        foreach (['forget' => 'ext_set(OCB_PRIO|)', 'ask' => 'ext_agi(opencallback.agi,join,${ARG1},${QUEUE_PRIO},${OCB_PLACED},${OCB_BY})',
+            'unmark' => 'ext_set(OCB_PLACED|)', 'carry' => $carry] as $what => $text) {
+            if (strpos($l, $text) !== false) {
+                $at[$what] = $i;
+            }
+        }
+    }
+    eq(['forget', 'ask', 'unmark', 'carry'], array_keys($at), 'the join step has all four lines, in this order: ' . show($join));
+    ok($at['forget'] < $at['ask'] && $at['ask'] < $at['unmark'] && $at['unmark'] < $at['carry']);
+    ok($ext->has('ocb-request,back,,' . $carry), 'back from the call back menu');
+    ok($ext->has('ocb-answered,_X!,,' . $carry), 'after accepting a call back');
+});
+
+test('each hooked queue gets a front-of-the-queue entry', function () {
+    $ext = dialplanFor([testProfile(3)], ['400' => 3, '401' => 3]);
+    eq(['ocb-front,400,,ext_noop(Open Queue Callback: front of queue 400)', 'ocb-front,400,,ext_set(QUEUE_PRIO|100000)',
+        'ocb-front,400,,ext_set(OCB_PLACED|front)', 'ocb-front,400,,ext_goto(1|400|ext-queues)'], linesOf($ext, 'ocb-front,400,'));
+    ok($ext->has('ocb-front,401,,ext_goto(1|401|ext-queues)'));
+});
+
+test('with no hooked queue there is no front-of-the-queue entry', function () {
+    eq([], linesOf(dialplanFor([testProfile(3)]), 'ocb-front,'));
+});
+
+test('a queue that FreePBX no longer has gets no front-of-the-queue entry', function () {
+    $ext = new FakeExt();
+    $ext->gone = ['400'];
+    Dialplan::generate($ext, [testProfile(3)], ['400' => 3, '401' => 3], function ($id) {
+        return '';
+    });
+    eq([], linesOf($ext, 'ocb-front,400,'));
+    ok($ext->has('ocb-front,401,,ext_goto(1|401|ext-queues)'));
 });
 
 test('call backs can be dialled for calls numbered below ten', function () {

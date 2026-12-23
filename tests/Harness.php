@@ -8,8 +8,10 @@
 use FreePBX\modules\Opencallback\ClockInterface;
 use FreePBX\modules\Opencallback\Engine;
 use FreePBX\modules\Opencallback\Flow;
+use FreePBX\modules\Opencallback\Moves;
 use FreePBX\modules\Opencallback\PbxInterface;
 use FreePBX\modules\Opencallback\Profile;
+use FreePBX\modules\Opencallback\QueueControlInterface;
 use FreePBX\modules\Opencallback\Sms\ProviderInterface;
 use FreePBX\modules\Opencallback\Store;
 use FreePBX\modules\Opencallback\Texter;
@@ -30,7 +32,7 @@ class FakeClock implements ClockInterface
     }
 }
 
-class FakePbx implements PbxInterface
+class FakePbx implements PbxInterface, QueueControlInterface
 {
     public $calls = [];
 
@@ -68,6 +70,71 @@ class FakePbx implements PbxInterface
     public function stopSaying($callId)
     {
         $this->stopped[] = $callId;
+    }
+
+    // ---- moving callers: requests wait here until Harness::pump() carries them out -------------
+
+    /** requests not yet carried out: each has "do" (refresh | reseat | getvar | setvar | redirect) and its arguments */
+    public $asked = [];
+    /** every request ever made, in the same shape */
+    public $log = [];
+    /** events sent to listening programs: event, fields */
+    public $emitted = [];
+    /** channel => true: the phone system will not re-seat this caller */
+    public $refuseReseat = [];
+    /** channel => [variable => value] */
+    public $vars = [];
+
+    private function ask(array $request)
+    {
+        if ($this->refuse) {
+            return false;
+        }
+        $this->asked[] = $request;
+        $this->log[] = $request;
+        return true;
+    }
+
+    public function refresh()
+    {
+        return $this->ask(['do' => 'refresh']);
+    }
+
+    public function reseat($queue, $channel, $priority, $tag)
+    {
+        return $this->ask(['do' => 'reseat', 'queue' => (string) $queue, 'channel' => $channel, 'priority' => $priority, 'tag' => $tag]);
+    }
+
+    public function getVar($channel, $name, $tag)
+    {
+        return $this->ask(['do' => 'getvar', 'channel' => $channel, 'name' => $name, 'tag' => $tag]);
+    }
+
+    public function setVar($channel, $name, $value, $tag)
+    {
+        return $this->ask(['do' => 'setvar', 'channel' => $channel, 'name' => $name, 'value' => $value, 'tag' => $tag]);
+    }
+
+    public function redirect($channel, $queue, $tag)
+    {
+        return $this->ask(['do' => 'redirect', 'channel' => $channel, 'queue' => (string) $queue, 'tag' => $tag]);
+    }
+
+    public function emit($event, array $fields)
+    {
+        if ($this->refuse) {
+            return false;
+        }
+        $this->emitted[] = ['event' => $event, 'fields' => $fields];
+        return true;
+    }
+
+    /** The requests of one kind made so far. */
+    public function logged($do)
+    {
+        return array_values(array_filter($this->log, function ($a) use ($do) {
+            return $a['do'] === $do;
+        }));
     }
 }
 
@@ -115,6 +182,14 @@ class Harness
     public $clock;
     public $engine;
     public $flow;
+    /** commands from other programs */
+    public $moves;
+    /** true: a call sent to a queue does not get there (as when a long join message is playing) */
+    public $slowJoin = false;
+    /** live calls that are in no queue: channel => [unique id, caller ID number] */
+    public $channels = [];
+    /** unique id => channel, for calls whose channel is not the usual PJSIP/trunk-<unique id> */
+    public $chan = [];
     public $profileId;
     public $queue;
     /** queue => uniqueids of callers on the line, in the queue's own order */
@@ -217,6 +292,8 @@ class Harness
         $texter = new Texter($this->store, $this->sms, $this->clock);
         $this->engine = new Engine($this->store, $this->pbx, $texter, $this->clock);
         $this->flow = new Flow($this->store, $this->clock);
+        $this->moves = new Moves($this->store, $this->engine, $this->pbx, $this->clock, '0.11.0');
+        $this->moves->setAsterisk('22.12.0');
         // Most tests want the call back straight away; the pause after saving has its own tests.
         $this->flow->settleSeconds = 0;
         $this->line[$queue] = [];
@@ -254,7 +331,10 @@ class Harness
         if (!isset($this->line[$queue])) {
             $this->line[$queue] = [];
         }
-        if ($position === null || $position > count($this->line[$queue])) {
+        if (isset($this->prio[$uid])) {
+            // They come with a queue priority: seated as Asterisk would.
+            $this->seat($queue, $uid, $position);
+        } elseif ($position === null || $position > count($this->line[$queue])) {
             $this->line[$queue][] = $uid;
         } else {
             array_splice($this->line[$queue], max(0, $position - 1), 0, [$uid]);
@@ -262,7 +342,7 @@ class Harness
         $this->cids[$uid] = [$cid, $name];
         $this->joined[$uid] = $this->clock->now();
         $pos = array_search($uid, $this->line[$queue]) + 1;
-        $this->engine->onCallerJoin($queue, $uid, $pos, $cid, $name, 'PJSIP/trunk-' . $uid, 0);
+        $this->engine->onCallerJoin($queue, $uid, $pos, $cid, $name, $this->channelOf($uid), 0);
         return $uid;
     }
 
@@ -306,28 +386,215 @@ class Harness
         $this->engine->onCallerLeave($q, $uid);
     }
 
-    /** Give the engine a fresh picture of every queue, as the daemon does every few seconds. */
+    /**
+     * Give the engine a fresh picture of every queue, as the daemon does every few seconds.
+     *
+     * @return array the pictures: queue => callers
+     */
     public function sync()
     {
+        $pictures = [];
         foreach ($this->line as $q => $list) {
             $callers = [];
             foreach ($list as $i => $uid) {
                 $callers[] = ['uniqueid' => $uid, 'position' => $i + 1,
                     'wait' => $this->clock->now() - $this->joined[$uid],
                     'cidnum' => $this->cids[$uid][0], 'cidname' => $this->cids[$uid][1],
-                    'channel' => 'PJSIP/trunk-' . $uid, 'priority' => $this->prio[$uid] ?? 0];
+                    'channel' => $this->channelOf($uid), 'priority' => $this->prio[$uid] ?? 0];
             }
             $this->engine->syncQueue($q, $callers, $this->members[$q] ?? []);
+            $pictures[$q] = $callers;
         }
+        return $pictures;
     }
 
-    /** Let time pass, then run the engine once. */
+    /** A fresh picture for everything that takes one: the engine first, then the commands. */
+    public function picture()
+    {
+        $pictures = $this->sync();
+        $this->moves->onPicture($pictures);
+        return $pictures;
+    }
+
+    /** Let time pass, then run the service once. */
     public function tick($seconds = 0)
     {
         $this->clock->t += $seconds;
         $this->store->setSetting('daemon_heartbeat', (string) $this->clock->now());
-        $this->sync();
+        $this->moves->tick();
+        $this->picture();
         $this->engine->tick();
+    }
+
+    // ---- moving callers ---------------------------------------------------------------------
+
+    public function channelOf($uid)
+    {
+        return $this->chan[$uid] ?? 'PJSIP/trunk-' . $uid;
+    }
+
+    /** A live call that is in no queue (talking to someone, say). Returns its channel. */
+    public function live($cid)
+    {
+        $n = ++$this->n;
+        $channel = 'PJSIP/live-' . $n;
+        $this->channels[$channel] = ['live' . $n, $cid];
+        $this->chan['live' . $n] = $channel;
+        return $channel;
+    }
+
+    /** Who is on a channel: [unique id, caller ID number, the queue they wait in or null]. Null if there is no such channel. */
+    private function who($channel)
+    {
+        if (isset($this->channels[$channel])) {
+            return [$this->channels[$channel][0], $this->channels[$channel][1], null];
+        }
+        foreach ($this->line as $q => $list) {
+            foreach ($list as $uid) {
+                if ($this->channelOf($uid) === $channel) {
+                    return [$uid, $this->cids[$uid][0], (string) $q];
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Seat a caller in a queue the way Asterisk does: ahead of the first caller of lower priority;
+     * a position that was asked for is taken only where the callers from there on are not of
+     * higher priority.
+     */
+    private function seat($queue, $uid, $position = null)
+    {
+        $list = array_values(array_diff($this->line[$queue] ?? [], [$uid]));
+        $mine = $this->prio[$uid] ?? 0;
+        $at = count($list);
+        foreach ($list as $i => $other) {
+            $theirs = $this->prio[$other] ?? 0;
+            if ($mine > $theirs || ($position !== null && $mine >= $theirs && $position <= $i + 1)) {
+                $at = $i;
+                break;
+            }
+        }
+        array_splice($list, $at, 0, [$uid]);
+        $this->line[$queue] = $list;
+    }
+
+    /**
+     * Carry out what the pretend phone system was asked, in order, as Asterisk would, until nothing
+     * is left (or, with $steps, that many requests).
+     */
+    public function pump($steps = null)
+    {
+        $done = 0;
+        while ($this->pbx->asked && ($steps === null || $done < $steps)) {
+            if (++$done > 500) {
+                fail('the requests to the phone system never settle');
+            }
+            $a = array_shift($this->pbx->asked);
+            $who = isset($a['channel']) ? $this->who($a['channel']) : null;
+            switch ($a['do']) {
+                case 'refresh':
+                    $this->picture();
+                    break;
+                case 'reseat':
+                    if (!$who || $who[2] !== $a['queue'] || !empty($this->pbx->refuseReseat[$a['channel']])) {
+                        $this->moves->onReply($a['tag'], false, 'Caller not found');
+                        break;
+                    }
+                    $this->prio[$who[0]] = (int) $a['priority'];
+                    $this->seat($a['queue'], $who[0]);
+                    $this->moves->onReply($a['tag'], true, '');
+                    break;
+                case 'getvar':
+                    if (!$who) {
+                        $this->moves->onReply($a['tag'], false, 'No such channel');
+                    } elseif ($a['name'] === 'CALLERID(num)') {
+                        $this->moves->onReply($a['tag'], true, $who[1]);
+                    } else {
+                        $this->moves->onReply($a['tag'], true, (string) ($this->pbx->vars[$a['channel']][$a['name']] ?? ''));
+                    }
+                    break;
+                case 'setvar':
+                    if ($who) {
+                        $this->pbx->vars[$a['channel']][$a['name']] = $a['value'];
+                    }
+                    $this->moves->onReply($a['tag'], (bool) $who, $who ? '' : 'No such channel');
+                    break;
+                case 'redirect':
+                    $this->moves->onReply($a['tag'], (bool) $who, $who ? '' : 'No such channel');
+                    if ($who && !$this->slowJoin) {
+                        $this->arrive($a['channel'], $who, $a['queue']);
+                    }
+                    break;
+            }
+        }
+    }
+
+    /** A redirected call reaches the queue's entry: the join step runs, then the queue seats it. */
+    private function arrive($channel, array $who, $queue)
+    {
+        list($uid, $cid, $from) = $who;
+        if ($from !== null) {
+            // Taken out of the queue it was waiting in, which that queue reports as a hang-up.
+            $this->drop($uid);
+            $this->engine->onCallerAbandon($from, $uid);
+            $this->engine->onCallerLeave($from, $uid);
+        }
+        unset($this->channels[$channel]);
+        $vars = $this->pbx->vars[$channel] ?? [];
+        $r = $this->flow->queueJoin($queue, $uid, $cid, $vars['QUEUE_PRIO'] ?? 0, $vars['OCB_PLACED'] ?? '', $vars['OCB_BY'] ?? '',
+            '', $channel);
+        unset($this->pbx->vars[$channel]['OCB_PLACED']);
+        $this->prio[$uid] = (int) ($r['prio'] !== '' ? $r['prio'] : ($vars['QUEUE_PRIO'] ?? 0));
+        $this->cids[$uid] = [$cid, ''];
+        $this->joined[$uid] = $this->clock->now();
+        $this->seat($queue, $uid, !empty($r['found']) ? $r['position'] : null);
+        $this->engine->onCallerJoin($queue, $uid, array_search($uid, $this->line[$queue]) + 1, $cid, '', $channel, 0);
+        $this->moves->onJoin($queue, $channel);
+    }
+
+    /** Send a command as another program would, let the phone system carry out what follows, and return the answer. */
+    public function command(array $fields)
+    {
+        $before = count($this->results());
+        $this->moves->onCommand(['Event' => 'UserEvent', 'UserEvent' => 'OpenCallback'] + $fields);
+        $this->pump();
+        $all = $this->results();
+        return count($all) > $before ? $all[count($all) - 1] : null;
+    }
+
+    private function emittedAs($event)
+    {
+        $out = [];
+        foreach ($this->pbx->emitted as $e) {
+            if ($e['event'] === $event) {
+                $out[] = $e['fields'];
+            }
+        }
+        return $out;
+    }
+
+    /** The answers to commands so far. */
+    public function results()
+    {
+        return $this->emittedAs('OpenCallbackResult');
+    }
+
+    /** The lines of every "line" answer so far. */
+    public function entries()
+    {
+        return $this->emittedAs('OpenCallbackEntry');
+    }
+
+    /** Caller ID numbers in the queue's own order. */
+    public function order($queue = null)
+    {
+        $out = [];
+        foreach ($this->line[$queue ?: $this->queue] as $uid) {
+            $out[] = $this->cids[$uid][0];
+        }
+        return $out;
     }
 
     /** A text arrives from a caller. */

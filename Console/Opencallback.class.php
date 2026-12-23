@@ -1,6 +1,7 @@
 <?php
 namespace FreePBX\Console\Command;
 
+use FreePBX\modules\Opencallback\CommandClient;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Helper\Table;
 use Symfony\Component\Console\Input\InputArgument;
@@ -9,7 +10,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * fwconsole opencallback <start|stop|restart|status|daemon|list|trace|cancel|callnow|text|reply>
+ * fwconsole opencallback <start|stop|restart|status|daemon|list|trace|cancel|callnow|text|reply|hello|line|move|put>
  */
 class Opencallback extends Command
 {
@@ -19,8 +20,10 @@ class Opencallback extends Command
             ->setDescription(_('Open Queue Callback: the service and its call backs'))
             ->setDefinition([
                 new InputArgument('action', InputArgument::OPTIONAL,
-                    'start | stop | restart | status | daemon | list | trace | cancel | callnow | text | reply', 'status'),
-                new InputArgument('args', InputArgument::IS_ARRAY, 'trace/cancel/callnow <id>; text <number>; reply <number> <words>'),
+                    'start | stop | restart | status | daemon | list | trace | cancel | callnow | text | reply | hello | line | move | put',
+                    'status'),
+                new InputArgument('args', InputArgument::IS_ARRAY, 'trace/cancel/callnow <id>; text <number>; reply <number> <words>; '
+                    . 'line <queue>; move <call id> <front|old|place> [name]; put <channel> <queue> <front|old|place> [name]'),
                 new InputOption('queue', null, InputOption::VALUE_REQUIRED, _('list: only this queue')),
                 new InputOption('all', null, InputOption::VALUE_NONE, _('list: every call, not just saved places')),
             ]);
@@ -116,8 +119,100 @@ class Opencallback extends Command
                 $store->inboxAdd('manual-' . uniqid(), $from, '', $body, time());
                 $output->writeln(_('Handed to the service'));
                 return 0;
+            case 'hello':
+                $r = $this->ask($output, ['Do' => 'hello']);
+                if (!$r) {
+                    return 1;
+                }
+                $r = $r['result'];
+                $output->writeln(sprintf(_('Open Queue Callback %s'), $r['Version'] ?? ''));
+                $output->writeln(sprintf(_('Commands from other programs: %s'), ($r['Commands'] ?? '') === '1' ? _('on') : _('off')));
+                $output->writeln(sprintf(_('Moving a waiting caller: %s (Asterisk %s)'),
+                    ($r['Moves'] ?? '') === '1' ? _('supported') : _('not supported'), $r['Asterisk'] ?? '?'));
+                $output->writeln(sprintf(_('Queues: %s'), ($r['Queues'] ?? '') !== '' ? $r['Queues'] : _('none')));
+                return 0;
+            case 'line':
+                if (($args[0] ?? '') === '') {
+                    $output->writeln('<error>fwconsole opencallback line <queue></error>');
+                    return 1;
+                }
+                $r = $this->ask($output, ['Do' => 'line', 'Queue' => (string) $args[0]]);
+                if (!$r) {
+                    return 1;
+                }
+                $rows = [];
+                foreach ($r['entries'] as $e) {
+                    $rows[] = [$e['Place'] ?? '', $e['Call'] ?? '', $e['State'] ?? '', $e['Number'] ?? '', $e['Name'] ?? '',
+                        !empty($e['Joined']) ? date('H:i:s', (int) $e['Joined']) : '', $e['Priority'] ?? '', $e['OldPlace'] ?? ''];
+                }
+                $table = new Table($output);
+                $table->setHeaders([_('Place'), _('Call'), _('State'), _('Number'), _('Name'), _('Joined'), _('Priority'), _('Old place')]);
+                $table->setRows($rows);
+                $table->render();
+                return 0;
+            case 'move':
+                $call = $store->call((int) ($args[0] ?? 0));
+                if (!$call || ($args[1] ?? '') === '') {
+                    $output->writeln('<error>' . ($call ? 'fwconsole opencallback move <call id> <front|old|place> [name]' : _('No such call.')) . '</error>');
+                    return 1;
+                }
+                $r = $this->ask($output, ['Do' => 'move', 'Queue' => $call['queue'], 'Call' => (string) $call['id'],
+                    'Place' => (string) $args[1], 'By' => self::name($args, 2)]);
+                if (!$r) {
+                    return 1;
+                }
+                $output->writeln(sprintf(_('Moved from place %s to place %s.'), $r['result']['From'] ?? '?', $r['result']['Place'] ?? '?'));
+                return 0;
+            case 'put':
+                if (count($args) < 3) {
+                    $output->writeln('<error>fwconsole opencallback put <channel> <queue> <front|old|place> [name]</error>');
+                    return 1;
+                }
+                $r = $this->ask($output, ['Do' => 'put', 'Queue' => (string) $args[1], 'Channel' => (string) $args[0],
+                    'Place' => (string) $args[2], 'By' => self::name($args, 3)]);
+                if (!$r) {
+                    return 1;
+                }
+                $output->writeln(sprintf(($r['result']['Joined'] ?? '1') === '0' ? _('On its way in, to place %s.') : _('Put in at place %s.'),
+                    $r['result']['Place'] ?? '?'));
+                return 0;
         }
         $output->writeln('<error>' . _('Unknown action. Try: fwconsole opencallback --help') . '</error>');
         return 1;
+    }
+
+    /** The name a command is recorded under: the words after its other arguments. */
+    private static function name(array $args, $from)
+    {
+        $name = trim(implode(' ', array_slice($args, $from)));
+        return $name !== '' ? $name : 'command line';
+    }
+
+    /**
+     * Send a command to the service, as any other program would, and wait for its answer.
+     *
+     * @return array|null result and entries when the answer was "ok"; otherwise the reason is printed
+     */
+    private function ask(OutputInterface $output, array $fields)
+    {
+        global $amp_conf;
+        $ami = new \FreePBX\modules\Opencallback\Ami($amp_conf['ASTMANAGERHOST'] ?? '127.0.0.1', $amp_conf['ASTMANAGERPORT'] ?? 5038,
+            $amp_conf['AMPMGRUSER'], $amp_conf['AMPMGRPASS']);
+        if (!$ami->connect(CommandClient::FILTERS)) {
+            $output->writeln('<error>' . sprintf(_('Asterisk: %s'), $ami->error) . '</error>');
+            return null;
+        }
+        // Commands are worked on one at a time, and one that puts a call in can take four seconds.
+        $answer = CommandClient::ask($ami, $fields, 10.0);
+        $ami->close();
+        if (!$answer['result']) {
+            $output->writeln('<error>' . _('No answer. Is the service running? Try: fwconsole opencallback status') . '</error>');
+            return null;
+        }
+        if (($answer['result']['Ok'] ?? '') !== '1') {
+            $output->writeln('<error>' . CommandClient::explain($answer['result']['Error'] ?? '') . '</error>');
+            return null;
+        }
+        return $answer;
     }
 }

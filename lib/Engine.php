@@ -14,6 +14,8 @@ class Engine extends Calls
     const SNAPSHOT_SECONDS = 30;
     /** A caller missing from the queue this long, with no word of them leaving, is closed. */
     const VANISH_SECONDS = 120;
+    /** A call given its record as it entered (a priority or placed call) that is not in the queue this long after is closed. */
+    const ARRIVE_SECONDS = 30;
     /** A call back with no outcome this long after its ring time is counted as a failed try. */
     const UNRESOLVED_SECONDS = 180;
     /** At most one help text per number in this time. */
@@ -84,8 +86,13 @@ class Engine extends Calls
         if ($call && in_array($call['state'], ['waiting', 'requeued'], true)) {
             $this->seen[$call['id']] = $now;
             $fields = [];
-            if ($call['queue'] !== $queue || $call['channel'] === '') {
-                $fields = ['queue' => $queue, 'channel' => (string) $channel];
+            if ($call['queue'] !== $queue) {
+                $fields['queue'] = $queue;
+            }
+            // Someone who rang back in, or was called back, is on a new call: its channel is theirs now.
+            $channel = mb_substr((string) $channel, 0, 100, 'UTF-8');
+            if ($channel !== '' && $call['channel'] !== $channel) {
+                $fields['channel'] = $channel;
             }
             if ($priorityKnown && $call['priority'] !== $priority) {
                 $fields['priority'] = $priority;
@@ -109,19 +116,26 @@ class Engine extends Calls
         $this->known[$uniqueid] = ['id' => $id, 'prio' => $priority];
         $this->seen[$id] = $now;
         // They rang in again without the queue hook: an older saved place for them is no use now.
-        foreach ($this->store->activeForNumber($number) as $old) {
-            if ($old['id'] !== $id && $old['queue'] === $queue && in_array($old['state'], ['lost', 'held'], true)) {
-                $this->close($old, 'cancelled', 'called in again');
-            }
-        }
+        $this->closeOlderPlaces($number, $queue, $id);
         return $id;
+    }
+
+    /**
+     * The record the queue's news is about: the one being followed for that call. The newest record
+     * under the unique id may already belong to the call's next time in a queue (made as it
+     * entered, before the news of it leaving the last one was read).
+     */
+    private function recordOf($uniqueid)
+    {
+        $call = !empty($this->known[$uniqueid]) ? $this->store->call($this->known[$uniqueid]['id']) : null;
+        return $call ?: $this->store->callByLive($uniqueid);
     }
 
     public function onCallerLeave($queue, $uniqueid)
     {
         $this->dropFromOrder((string) $queue, $uniqueid);
+        $call = $this->recordOf($uniqueid);
         unset($this->known[$uniqueid]);
-        $call = $this->store->callByLive($uniqueid);
         if ($call) {
             $this->hush($call['id']);
         }
@@ -134,8 +148,8 @@ class Engine extends Calls
     public function onCallerAbandon($queue, $uniqueid)
     {
         $this->dropFromOrder((string) $queue, $uniqueid);
+        $call = $this->recordOf($uniqueid);
         unset($this->known[$uniqueid]);
-        $call = $this->store->callByLive($uniqueid);
         if (!$call) {
             return;
         }
@@ -150,8 +164,8 @@ class Engine extends Calls
     public function onAgentConnect($queue, $uniqueid, $agent = '')
     {
         $this->dropFromOrder((string) $queue, $uniqueid);
+        $call = $this->recordOf($uniqueid);
         unset($this->known[$uniqueid]);
-        $call = $this->store->callByLive($uniqueid);
         if ($call) {
             $this->hush($call['id']);
         }
@@ -207,6 +221,30 @@ class Engine extends Calls
                 $this->store->updateCall($this->known[$c['uniqueid']]['id'], ['priority' => $priority]);
                 $this->known[$c['uniqueid']]['prio'] = $priority;
             }
+        }
+    }
+
+    /**
+     * The service has just changed this queue itself (moved a caller). What is known of it is out
+     * of date until the next full picture: no texts, spoken places or call backs till then.
+     */
+    public function distrust($queue)
+    {
+        $queue = (string) $queue;
+        if (isset($this->queues[$queue])) {
+            $this->queues[$queue]['at'] = 0;
+        }
+    }
+
+    /**
+     * The service has asked the phone system to give a waiting caller this priority and has saved
+     * it. Should the phone system not have taken it, the next full picture differs from what is
+     * noted here and the saved value is put right.
+     */
+    public function notePriority($uniqueid, $priority)
+    {
+        if (!empty($this->known[$uniqueid])) {
+            $this->known[$uniqueid]['prio'] = (int) $priority;
         }
     }
 
@@ -291,9 +329,16 @@ class Engine extends Calls
                         $this->holdTexts($c, $p, $place, $now);
                         $this->sayPlace($c, $p, $place, $snap['live'][$c['live_uniqueid']] ?? null, $now);
                     }
-                } elseif ($fresh && $now - max($this->seen[$id] ?? 0, $c['updated_at']) > self::VANISH_SECONDS) {
-                    unset($this->known[$c['live_uniqueid']]);
-                    $this->close($c, 'exited', 'no longer in the queue');
+                } elseif ($fresh) {
+                    // Never seen on the line: a record made as the call entered. If it hung up during
+                    // the join message, or the queue was full, it must not hold a place for long.
+                    $arriving = $c['state'] === 'waiting' && !isset($this->seen[$id]);
+                    if ($now - max($this->seen[$id] ?? 0, $c['updated_at']) > ($arriving ? self::ARRIVE_SECONDS : self::VANISH_SECONDS)) {
+                        if (($this->known[$c['live_uniqueid']]['id'] ?? null) === $id) {
+                            unset($this->known[$c['live_uniqueid']]);
+                        }
+                        $this->close($c, 'exited', $arriving ? 'did not reach the queue' : 'no longer in the queue');
+                    }
                 }
             } elseif ($c['state'] === 'held') {
                 if (!$p) {

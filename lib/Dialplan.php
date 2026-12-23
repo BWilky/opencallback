@@ -8,7 +8,8 @@ namespace FreePBX\modules\Opencallback;
  *   ocb-request              ... and is taken through confirming the number
  *   ocb-dial / ocb-answered  the two ends of a call back
  *   ocb-spy / ocb-say        the two ends that tell a waiting caller their place
- *   ocb-join                 run as a call enters a linked queue: takes up a saved place
+ *   ocb-join                 run as a call enters a linked queue: takes up a saved place, sets its priority
+ *   ocb-front,<queue>        the destination that sends a call to the front of a queue
  *   ocb-prompts,<profile>    the recordings each profile uses
  */
 class Dialplan
@@ -67,11 +68,26 @@ class Dialplan
                 try {
                     // Index 1: straight after the queue's first step, before it works out its join message and position.
                     $ext->splice('ext-queues', (string) $q, 1, new \ext_gosub('1', 's', 'ocb-join', $q . ',' . $profileId));
+                    self::front($ext, (string) $q);
                 } catch (\Exception $e) {
                     // The queue no longer exists; nothing to hook.
                 }
             }
         }
+    }
+
+    /**
+     * The Front of queue destination: the call goes into the queue ahead of everyone who was not
+     * sent to the front themselves. The join step then works out its exact priority, so callers
+     * sent here stay in the order they arrived; if that step cannot run they still go in at the front.
+     */
+    private static function front($ext, $queue)
+    {
+        $c = 'ocb-front';
+        $ext->add($c, $queue, '', new \ext_noop('Open Queue Callback: front of queue ' . $queue));
+        $ext->add($c, $queue, '', new \ext_set('QUEUE_PRIO', (string) MovePlan::FRONT));
+        $ext->add($c, $queue, '', new \ext_set('OCB_PLACED', 'front'));
+        $ext->add($c, $queue, '', new \ext_goto('1', $queue, 'ext-queues'));
     }
 
     /** A caller has asked for a call back. */
@@ -135,6 +151,7 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_OK}" != "1" | "${OCB_QUEUE}" = ""]', 'plain'));
         $ext->add($c, $e, '', new \ext_playback('${OCB_P_RETURNING}'));
         $ext->add($c, $e, '', new \ext_set('VQ_POSITION', '${OCB_POSITION}'));
+        $ext->add($c, $e, '', self::carryPriority());
         $ext->add($c, $e, '', new \ext_set('VQ_JOINMSG', '0'));
         $ext->add($c, $e, '', new \ext_set('OCB_SKIPJOIN', '1'));
         $ext->add($c, $e, '', new \ext_set('OCB_SAVED', '1'));
@@ -194,6 +211,7 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_set('CALLERID(name)', '${OCB_CNAME}'));
         $ext->add($c, $e, '', new \ext_playback('${OCB_P_ANNOUNCE}'));
         $ext->add($c, $e, '', new \ext_set('VQ_POSITION', '${OCB_POSITION}'));
+        $ext->add($c, $e, '', self::carryPriority());
         $ext->add($c, $e, '', new \ext_set('VQ_JOINMSG', '0'));
         $ext->add($c, $e, '', new \ext_set('OCB_SKIPJOIN', '1'));
         $ext->add($c, $e, '', new \ext_goto('1', '${OCB_QUEUE}', 'ext-queues'));
@@ -238,14 +256,27 @@ class Dialplan
         $ext->add($c, $e, '', new \ext_hangup());
     }
 
+    /**
+     * The queue honours a position only as far as priority allows, so a caller going (back) in
+     * takes their priority with them. Nothing is set when the script gave none.
+     */
+    private static function carryPriority()
+    {
+        return new \ext_execif('$["${OCB_PRIO}" != ""]', 'Set', 'QUEUE_PRIO=${OCB_PRIO}');
+    }
+
     /** Run (as a Gosub) when a call enters a linked queue. */
     private static function join($ext)
     {
         $c = 'ocb-join';
         $e = 's';
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_SKIPJOIN}" = "1"]', 'skip'));
+        $ext->add($c, $e, '', new \ext_set('OCB_PRIO', ''));
         $ext->add($c, $e, '', new \ext_set('OCB_FOUND', '0'));
-        $ext->add($c, $e, '', new \ext_agi('opencallback.agi,join,${ARG1}'));
+        $ext->add($c, $e, '', new \ext_agi('opencallback.agi,join,${ARG1},${QUEUE_PRIO},${OCB_PLACED},${OCB_BY}'));
+        // A placed call is placed once: if it comes this way again it is an ordinary caller.
+        $ext->add($c, $e, '', new \ext_set('OCB_PLACED', ''));
+        $ext->add($c, $e, '', self::carryPriority());
         $ext->add($c, $e, '', new \ext_gotoif('$["${OCB_FOUND}" != "1"]', 'out'));
         $ext->add($c, $e, '', new \ext_set('VQ_POSITION', '${OCB_POSITION}'));
         $ext->add($c, $e, '', new \ext_set('VQ_JOINMSG', '0'));

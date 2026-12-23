@@ -26,6 +26,7 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         'http_url' => '', 'http_auth_header' => '',
         'inbound_mode' => 'poll', 'poll_seconds' => '5',
         'country' => 'US', 'timezone' => '', 'retention_days' => '30',
+        'commands' => '0',
     ];
     /** Settings that are secrets: never sent back to the browser. */
     const SECRETS = ['twilio_secret', 'twilio_auth_token', 'http_auth_header'];
@@ -137,6 +138,12 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         } catch (\Exception $e) {
         }
         return $out;
+    }
+
+    /** The queues that have a Front of queue destination: the watched ones FreePBX has. number => name. */
+    public function frontQueues()
+    {
+        return array_intersect_key($this->queues(), $this->store()->watchedQueues());
     }
 
     /**
@@ -274,6 +281,8 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
                 $value = 'poll';
             } elseif ($key === 'timezone' && $value !== '' && !in_array($value, timezone_identifiers_list(), true)) {
                 $value = '';
+            } elseif ($key === 'commands') {
+                $value = $value === '1' ? '1' : '0';
             }
             $store->setSetting($key, $value);
         }
@@ -544,13 +553,7 @@ class Opencallback extends \FreePBX_Helpers implements \BMO
         $store = $this->store();
         $profiles = $store->profiles();
         // queue => profile: linked queues, and queues that profiles send returning callers to.
-        $queues = $store->queueLinks();
-        foreach ($profiles as $p) {
-            if ($p['cbqueue'] !== '' && !isset($queues[$p['cbqueue']])) {
-                $queues[$p['cbqueue']] = $p['id'];
-            }
-        }
-        $queues = array_intersect_key($queues, $this->queues());
+        $queues = array_intersect_key($store->watchedQueues(), $this->queues());
         Dialplan::generate($ext, $profiles, $queues, function ($id) {
             return function_exists('recordings_get_file') ? (string) recordings_get_file($id) : '';
         });

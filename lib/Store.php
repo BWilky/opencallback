@@ -154,6 +154,20 @@ class Store
             . ') ORDER BY id DESC', array_merge([$number], self::ACTIVE));
     }
 
+    /**
+     * Finished calls from a number to a queue that ended at or after $since, newest first.
+     * Nothing for a caller with no number.
+     */
+    public function endedCalls($number, $queue, $since)
+    {
+        if ((string) $number === '') {
+            return [];
+        }
+        return $this->rows('SELECT * FROM opencallback_calls WHERE number = ? AND queue = ? AND state NOT IN ('
+            . self::marks(self::ACTIVE) . ') AND ended_at >= ? ORDER BY ended_at DESC, id DESC',
+            array_merge([(string) $number, (string) $queue], self::ACTIVE, [(int) $since]));
+    }
+
     public function callsToNotify()
     {
         return $this->rows("SELECT * FROM opencallback_calls WHERE notify IS NOT NULL AND notify <> '' ORDER BY id");
@@ -479,6 +493,24 @@ class Store
             $out[(string) $r['queue']] = (int) $r['cbid'];
         }
         return $out;
+    }
+
+    /**
+     * The queues the module watches over, with the profile that governs each: queues linked to a
+     * profile, and the queues profiles send returning callers to. These get the join step, can be
+     * given commands, and have a Front of queue destination.
+     *
+     * @return array queue => profile id
+     */
+    public function watchedQueues()
+    {
+        $queues = $this->queueLinks();
+        foreach ($this->profiles() as $p) {
+            if ($p['cbqueue'] !== '' && !isset($queues[$p['cbqueue']])) {
+                $queues[(string) $p['cbqueue']] = $p['id'];
+            }
+        }
+        return $queues;
     }
 
     public function queueProfile($queue)

@@ -9,6 +9,7 @@ The [README](../README.md) is the reference: every setting, every command.
 - [Add texts](#add-texts)
 - [Lost calls](#lost-calls)
 - [Say their place in line](#say-their-place-in-line)
+- [Move callers in the line](#move-callers-in-the-line)
 - [Try it before your callers do](#try-it-before-your-callers-do)
 - [Day to day](#day-to-day)
 - [Questions](#questions)
@@ -206,6 +207,89 @@ choose a quieter music class for the queue.
 
 It keeps out of the way of the queue's own repeating announcement (the call back offer), and it
 stops the moment an agent answers.
+
+## Move callers in the line
+
+Sometimes the line needs a hand. Someone was cut off and rang back too late to get their place.
+A caller should not have to wait at all. A supervisor wants one caller answered next.
+
+The module can move a caller without taking them out of the queue: their hold music carries on and
+the time they have waited is kept. It has no screen for this. It gives you two things: a destination
+you can route calls to, and commands that another program (a screen for supervisors, say) or
+the command line can send.
+
+### Send some calls straight to the front
+
+Every queue that has a profile gets a destination of its own: **Open Queue Callback: front of the
+queue** > **Front of queue 400**. A call sent there joins the queue ahead of everyone who was not
+sent there too. Calls sent there stay in the order they came.
+
+Point anything at it that takes a destination:
+
+- An **inbound route** that matches certain caller IDs, for numbers that should never wait. The
+  module keeps no list of numbers. Your routes are the list.
+- An **IVR** option, such as "press 9 if you were cut off".
+- A **Misc Application** with a feature code, so staff can transfer a caller to the front.
+
+### Let another program move callers
+
+Settings > **Other programs** > **Take commands from other programs**: Yes.
+
+It is off until you switch it on. With it on, any program that is signed in to the Asterisk Manager
+Interface can reorder your queues, so leave it off unless you use such a program. Who may press the
+button is for that program to decide; the module does what it is told.
+
+A program can then:
+
+- **Move** a caller on hold, or a saved place, to the front or to a numbered place.
+- **Put** a live call that is not in any queue, such as one an agent is talking to, into it at the
+  front or at a numbered place. A call that is waiting in another queue is left there: taking it
+  out would count as a hang-up in that queue.
+- **List** the line as it truly is, saved places included.
+
+A place is one of three things:
+
+- `front`: ahead of everyone, but behind callers who were sent to the front before.
+- A number: that exact place. Places count saved places, so it is the same number the caller hears
+  and is texted. `1` is the very first place, ahead even of callers sent to the front.
+- `old`: where this caller would be now if they had never left the line. It is for someone who hung
+  up or was cut off, rang back after their saved place had run out, and so joined at the back. The
+  module finds their earlier call to the queue, if it ended in the last four hours and no agent has
+  spoken to them since, and works out where it would stand today.
+
+The same commands work from the command line, which is a good way to try them:
+
+```sh
+fwconsole opencallback hello                 # is it switched on, and can this phone system do it?
+fwconsole opencallback line 400              # the line, with each call's ID
+fwconsole opencallback move 212 front Dana   # call 212 to the front; "Dana" goes into its history
+fwconsole opencallback move 212 3            # ... or to place 3
+fwconsole opencallback move 212 old          # ... or back to where they would be
+fwconsole opencallback put PJSIP/trunk-0000002a 400 front Dana
+```
+
+The messages a program sends and gets back are in the README, under
+[Commands from other programs](../README.md#commands-from-other-programs).
+
+### Good to know
+
+- Moving a caller who is on hold needs Asterisk 18.20, 20.5, or 21 and later;
+  `fwconsole opencallback hello` tells you whether yours can. On an older Asterisk the destination
+  still works, a call can still be put in at the front or at the back, and a saved place can still
+  be moved wherever no caller on hold has to make room for it (to the front, for one).
+- The caller is not told they were moved. Their next spoken place or text gives the new place.
+- A call that is put in hears the queue's join message, if it has one, like any call entering the
+  queue, unless it takes up a place that was being kept for that caller.
+- Every move is in the call's history (`fwconsole opencallback trace <id>`), with the name the
+  program gave.
+- A call that was sent to the front, or put in, keeps its queue priority for the rest of the call.
+  If an agent later transfers it into another queue, it goes in ahead of that queue's ordinary
+  callers too.
+- If the queue also uses FreePBX's own Queue Priorities: sending a caller to a numbered place other
+  than `1` raises the callers ahead of that place a little. A priority caller who joins afterwards
+  goes in behind them, where before they would have gone ahead. `front` and place `1` do not have
+  this effect.
+- Only a queue that is linked to a profile, or is a profile's Callback Queue, can be used.
 
 ## Try it before your callers do
 

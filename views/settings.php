@@ -51,5 +51,9 @@ echo ocb_section(_('General'));
 echo ocb_row('country', _('Country'), _('For reading numbers of callers in queues that have no profile, and numbers typed on this page.'), ocb_select('country', $countries, $s['country']));
 echo ocb_row('timezone', _('Time zone'), _('For call back hours and times in texts, like America/Vancouver. Empty uses the phone system\'s.'), ocb_text('timezone', $s['timezone'], 'maxlength="40"'));
 echo ocb_row('retention_days', _('Keep history for'), _('Finished call backs and their texts are removed after this many days.'), ocb_number('retention_days', $s['retention_days'], 1, 365, _('days')));
+echo ocb_section(_('Other programs'));
+echo ocb_row('commands', _('Take commands from other programs'),
+	_('Lets a program that is signed in to the Asterisk Manager Interface, such as a screen for supervisors, move callers in your queues and put live calls into them. Leave this off unless you use such a program. The guide lists the commands.'),
+	ocb_yesno('commands', $s['commands'] === '1'));
 ?>
 </form>

@@ -59,6 +59,7 @@ try {
             $r = $flow->returnToQueue((int) $agi->arg(2), $uniqueid);
             $agi->set('OCB_QUEUE', $r['queue'] ?? '');
             $agi->set('OCB_POSITION', $r['position'] ?? '');
+            $agi->set('OCB_PRIO', $r['prio'] ?? '');
             $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
             break;
         case 'menu-hangup':
@@ -75,6 +76,7 @@ try {
             $r = $flow->callbackAccept((int) $agi->arg(2), $uniqueid);
             $agi->set('OCB_QUEUE', $r['queue'] ?? '');
             $agi->set('OCB_POSITION', $r['position'] ?? '');
+            $agi->set('OCB_PRIO', $r['prio'] ?? '');
             $agi->set('OCB_CNUM', $r['cidnum'] ?? '');
             $agi->set('OCB_CNAME', $r['cidname'] ?? '');
             $agi->set('OCB_OK', $r['ok'] ? 1 : 0);
@@ -86,7 +88,10 @@ try {
             $flow->callbackHangup((int) $agi->arg(2));
             break;
         case 'join':
-            $r = $flow->queueJoin($agi->arg(2), $uniqueid, $agi->env['callerid'] ?? '');
+            // Arguments 3 to 5: the call's QUEUE_PRIO, whether it was placed (front | put), and by whom.
+            $r = $flow->queueJoin($agi->arg(2), $uniqueid, $agi->env['callerid'] ?? '', $agi->arg(3), $agi->arg(4), $agi->arg(5),
+                $agi->env['calleridname'] ?? '', $agi->env['channel'] ?? '');
+            $agi->set('OCB_PRIO', $r['prio'] ?? '');
             $agi->set('OCB_POSITION', $r['position'] ?? '');
             $agi->set('OCB_WELCOME', $r['welcome'] ?? 0);
             $agi->set('OCB_FOUND', $r['found'] ? 1 : 0);

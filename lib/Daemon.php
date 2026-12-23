@@ -7,13 +7,15 @@ use FreePBX\modules\Opencallback\Sms\Factory;
  * The background service: listens to Asterisk, feeds the engine, starts call backs, fetches replies.
  * Run with "fwconsole opencallback daemon"; "fwconsole opencallback start" puts it in the background.
  */
-class Daemon implements PbxInterface
+class Daemon implements PbxInterface, QueueControlInterface
 {
     /** Only these events are asked of Asterisk. */
     const EVENTS = [
         'Event: QueueCallerJoin', 'Event: QueueCallerLeave', 'Event: QueueCallerAbandon', 'Event: AgentConnect',
         'Event: OriginateResponse', 'Event: QueueParams', 'Event: QueueMember', 'Event: QueueEntry',
         'Event: QueueStatusComplete',
+        // Commands from other programs. This also lets our own answers through; they are ignored.
+        'UserEvent: OpenCallback',
     ];
     const SYNC_SECONDS = 3;
 
@@ -24,6 +26,9 @@ class Daemon implements PbxInterface
     private $pdo;
     private $store;
     private $engine;
+    private $moves;
+    /** the phone system's version, as it gave it when we connected */
+    private $asterisk = '';
     private $texter;
     private $settingsHash = '';
     private $settings = [];
@@ -86,6 +91,8 @@ class Daemon implements PbxInterface
         $this->store = new Store($this->pdo, $this->clock);
         $this->texter = new Texter($this->store, null, $this->clock);
         $this->engine = new Engine($this->store, $this, $this->texter, $this->clock, [$this, 'log']);
+        $this->moves = new Moves($this->store, $this->engine, $this, $this->clock, self::version(), [$this, 'log']);
+        $this->moves->setAsterisk($this->asterisk);
         $this->settingsHash = '';
         $this->loadSettings();
     }
@@ -104,6 +111,13 @@ class Daemon implements PbxInterface
         }
     }
 
+    /** The module's version, as module.xml has it. */
+    private static function version()
+    {
+        $xml = @simplexml_load_file(__DIR__ . '/../module.xml');
+        return $xml ? trim((string) $xml->version) : '';
+    }
+
     private function connectAmi()
     {
         $c = $this->conf;
@@ -112,6 +126,11 @@ class Daemon implements PbxInterface
             $this->log('connected to Asterisk');
             $this->collecting = [];
             $this->last['sync'] = 0;
+            if ($this->moves) {
+                // Whatever was waiting belonged to the old connection.
+                $this->moves->reset();
+            }
+            $this->ami->send(['Action' => 'CoreSettings', 'ActionID' => 'ocbcore']);
             return true;
         }
         $this->log('Asterisk: ' . $this->ami->error);
@@ -184,11 +203,9 @@ class Daemon implements PbxInterface
             }
             if ($now - $this->last['sync'] >= self::SYNC_SECONDS) {
                 $this->last['sync'] = $now;
-                $id = $this->ami->send(['Action' => 'QueueStatus']);
-                if ($id) {
-                    $this->collecting = [$id => []];
-                }
+                $this->refresh();
             }
+            $this->moves->tick();
         }
         if ($now - $this->last['settings'] >= 10) {
             $this->last['settings'] = $now;
@@ -256,6 +273,17 @@ class Daemon implements PbxInterface
         $event = $m['Event'] ?? '';
         $id = $m['ActionID'] ?? '';
         if ($event === '') {
+            if ($id === 'ocbcore') {
+                $this->asterisk = (string) ($m['AsteriskVersion'] ?? '');
+                $this->moves->setAsterisk($this->asterisk);
+                $this->log('Asterisk ' . ($this->asterisk !== '' ? $this->asterisk : 'did not give its version')
+                    . (Moves::canReseat($this->asterisk) ? '' : '; it cannot move waiting callers within a queue'));
+                return;
+            }
+            if (preg_match('/^ocbmv-(.+)$/', $id, $x)) {
+                $this->moves->onReply($x[1], ($m['Response'] ?? '') === 'Success', (string) ($m['Value'] ?? ($m['Message'] ?? '')));
+                return;
+            }
             if (($m['Response'] ?? '') === 'Error' && preg_match('/^ocbcall-(\d+)-(\d+)$/', $id, $x)) {
                 $this->log('call back ' . $x[1] . ' refused by Asterisk: ' . ($m['Message'] ?? ''));
                 $this->engine->onOriginateResponse((int) $x[1], (int) $x[2], false, '0');
@@ -266,6 +294,12 @@ class Daemon implements PbxInterface
             case 'QueueCallerJoin':
                 $this->engine->onCallerJoin($m['Queue'], $m['Uniqueid'], (int) ($m['Position'] ?? 1), $m['CallerIDNum'] ?? '',
                     self::name($m['CallerIDName'] ?? ''), $m['Channel'] ?? '');
+                $this->moves->onJoin($m['Queue'], $m['Channel'] ?? '');
+                break;
+            case 'UserEvent':
+                if (($m['UserEvent'] ?? '') === 'OpenCallback') {
+                    $this->moves->onCommand($m);
+                }
                 break;
             case 'QueueCallerLeave':
                 $this->engine->onCallerLeave($m['Queue'], $m['Uniqueid']);
@@ -302,10 +336,14 @@ class Daemon implements PbxInterface
                 break;
             case 'QueueStatusComplete':
                 if (isset($this->collecting[$id])) {
+                    $pictures = [];
                     foreach ($this->collecting[$id] as $queue => $q) {
                         $this->engine->syncQueue($queue, $q['callers'], $q['members']);
+                        $pictures[$queue] = $q['callers'];
                     }
                     unset($this->collecting[$id]);
+                    // The engine first, so every caller in the picture has a record.
+                    $this->moves->onPicture($pictures);
                 }
                 break;
         }
@@ -396,5 +434,65 @@ class Daemon implements PbxInterface
             $this->ami->send(['Action' => 'Hangup', 'ActionID' => 'ocbhush-' . (int) $callId,
                 'Channel' => '/^Local\/' . (int) $callId . '@ocb-spy-/']);
         }
+    }
+
+    // ---- moving callers (QueueControlInterface) ----------------------------------------------
+
+    /** Send an action; with a tag its answer comes back to Moves::onReply(). */
+    private function act(array $action, $tag = null)
+    {
+        if (!$this->ami || !$this->ami->connected()) {
+            return false;
+        }
+        if ($tag !== null) {
+            $action['ActionID'] = 'ocbmv-' . $tag;
+        }
+        return $this->ami->send($action) !== null;
+    }
+
+    /**
+     * Ask for a picture of every queue now. It replaces one that is still coming in, so the next
+     * picture to complete was always asked for after everything sent before this.
+     */
+    public function refresh()
+    {
+        if (!$this->ami || !$this->ami->connected()) {
+            return false;
+        }
+        $id = $this->ami->send(['Action' => 'QueueStatus']);
+        if (!$id) {
+            return false;
+        }
+        $this->collecting = [$id => []];
+        $this->last['sync'] = time();
+        return true;
+    }
+
+    public function reseat($queue, $channel, $priority, $tag)
+    {
+        // "Immediate" is what moves the caller now; without it only later joiners are affected.
+        return $this->act(['Action' => 'QueueChangePriorityCaller', 'Queue' => (string) $queue, 'Caller' => (string) $channel,
+            'Priority' => (string) (int) $priority, 'Immediate' => 'yes'], $tag);
+    }
+
+    public function getVar($channel, $name, $tag)
+    {
+        return $this->act(['Action' => 'Getvar', 'Channel' => (string) $channel, 'Variable' => (string) $name], $tag);
+    }
+
+    public function setVar($channel, $name, $value, $tag)
+    {
+        return $this->act(['Action' => 'Setvar', 'Channel' => (string) $channel, 'Variable' => (string) $name, 'Value' => (string) $value], $tag);
+    }
+
+    public function redirect($channel, $queue, $tag)
+    {
+        return $this->act(['Action' => 'Redirect', 'Channel' => (string) $channel, 'Context' => 'ext-queues',
+            'Exten' => preg_replace('/[^A-Za-z0-9_*#-]/', '', (string) $queue), 'Priority' => '1'], $tag);
+    }
+
+    public function emit($event, array $fields)
+    {
+        return $this->act(['Action' => 'UserEvent', 'UserEvent' => (string) $event] + $fields);
     }
 }

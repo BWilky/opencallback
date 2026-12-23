@@ -128,17 +128,28 @@ class Ami
         while (($end = strpos($this->buffer, "\r\n\r\n")) !== false) {
             $block = substr($this->buffer, 0, $end);
             $this->buffer = substr($this->buffer, $end + 4);
-            $m = [];
-            foreach (explode("\r\n", $block) as $line) {
-                $colon = strpos($line, ':');
-                if ($colon !== false) {
-                    $m[substr($line, 0, $colon)] = ltrim(substr($line, $colon + 1));
-                }
-            }
+            $m = self::parse($block);
             if ($m) {
                 $messages[] = $m;
             }
         }
         return $messages;
+    }
+
+    /**
+     * One message as its fields. A field given twice keeps its first value: Asterisk writes its
+     * own fields first, and a user event carries whatever fields its sender added after them, so
+     * a sender must not be able to pass one off as another event or as the answer to an action.
+     */
+    public static function parse($block)
+    {
+        $m = [];
+        foreach (explode("\r\n", (string) $block) as $line) {
+            $colon = strpos($line, ':');
+            if ($colon !== false && !array_key_exists(substr($line, 0, $colon), $m)) {
+                $m[substr($line, 0, $colon)] = ltrim(substr($line, $colon + 1));
+            }
+        }
+        return $m;
     }
 }

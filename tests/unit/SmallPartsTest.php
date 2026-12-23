@@ -1,4 +1,5 @@
 <?php
+use FreePBX\modules\Opencallback\Ami;
 use FreePBX\modules\Opencallback\Commands;
 use FreePBX\modules\Opencallback\Schedule;
 use FreePBX\modules\Opencallback\Template;
@@ -137,4 +138,28 @@ test('the spoken-place settings start switched off and are kept in range', funct
     eq([0, 30, 90], [$d['say_place'], $d['say_first_after'], $d['say_every']]);
     $m = \FreePBX\modules\Opencallback\Profile::merge(['say_place' => '1', 'say_every' => '5', 'say_first_after' => '99999']);
     eq([1, 3600, 20], [$m['say_place'], $m['say_first_after'], $m['say_every']]);
+});
+
+test('watched queues are the linked ones and the call back queues', function () {
+    $h = new Harness(['cbqueue' => '401']);
+    eq(['400' => $h->profileId, '401' => $h->profileId], $h->store->watchedQueues());
+});
+
+test('a queue that is both linked and a call back queue is watched once, under its own profile', function () {
+    $h = new Harness(['cbqueue' => '402']);
+    $other = $h->store->saveProfile(null, 'Second', ['cbqueue' => '400']);
+    $h->store->linkQueue('402', $other);
+    eq(['400' => $h->profileId, '402' => $other], $h->store->watchedQueues());
+});
+
+test('a message from the phone system is read field by field', function () {
+    eq(['Event' => 'QueueCallerJoin', 'Queue' => '400', 'CallerIDName' => 'Pat: Test', 'Empty' => ''],
+        Ami::parse("Event: QueueCallerJoin\r\nQueue: 400\r\nCallerIDName: Pat: Test\r\nEmpty:\r\nnot a field"));
+});
+
+test('a field given twice keeps its first value, so a user event cannot pass itself off as another event', function () {
+    $m = Ami::parse("Event: UserEvent\r\nPrivilege: user,all\r\nUserEvent: Anything\r\nEvent: QueueCallerAbandon\r\nQueue: 400\r\n"
+        . "Uniqueid: 1.2\r\nActionID: ocbcore\r\nActionID: ocbmv-1-who");
+    eq('UserEvent', $m['Event']);
+    eq('ocbcore', $m['ActionID']);
 });

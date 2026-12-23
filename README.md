@@ -13,6 +13,10 @@ A free FreePBX module that lets callers leave a queue without losing their place
   be called back.
 - **The true place, spoken.** Callers on hold can be told their place in line counting the saved
   places ahead of them, which the queue's own announcement leaves out.
+- **Move callers.** Another program or the command line can move a caller to the front or to any place
+  in the line, put a live call into the queue at a place, or give a late returner their old place
+  back. The caller never leaves the queue. A "Front of queue" destination sends chosen calls
+  straight to the front.
 
 It does what the commercial Queue Callback (part of Queues Pro) does, with the same settings under
 the same names, and adds the texts, the lost-call saving and a few more settings. It is not based on
@@ -211,10 +215,100 @@ fwconsole opencallback trace <id>       # everything that happened to one call
 fwconsole opencallback callnow <id>
 fwconsole opencallback cancel <id>
 fwconsole opencallback text <number>    # send a test text
+fwconsole opencallback hello            # are commands on, and can this Asterisk move a waiting caller?
+fwconsole opencallback line <queue>     # the true line, saved places included
+fwconsole opencallback move <id> <front|old|place> [name]
+fwconsole opencallback put <channel> <queue> <front|old|place> [name]
 ```
 
 The service writes to `/var/log/asterisk/opencallback.log`. The dashboard's status list shows whether
 it is running.
+
+## Commands from other programs
+
+With **Take commands from other programs** switched on (Settings; it is off to begin with), a
+program signed in to the Asterisk Manager Interface can move callers. It needs the `user`
+permission to read and to write. The [guide](docs/GUIDE.md#move-callers-in-the-line) explains what
+the commands are for; this is the exact form.
+
+The program sends a user event:
+
+```
+Action: UserEvent
+UserEvent: OpenCallback
+Do: move
+Ref: 7f3a
+Queue: 400
+Call: 212
+Place: front
+By: Dana
+```
+
+and the service answers with one, which every listener sees:
+
+```
+Event: UserEvent
+UserEvent: OpenCallbackResult
+Ref: 7f3a
+Do: move
+Queue: 400
+Ok: 1
+Call: 212
+Uniqueid: 1798009394.240
+From: 4
+Place: 1
+By: Dana
+```
+
+`Ref` is anything you like; it comes back unchanged, so you can tell your answer from others.
+Field names may be in any letter case. An answer normally comes within a second; a `put` can take
+up to four, and commands are worked on one at a time. If nothing has come after ten seconds, the
+service is not running.
+
+| `Do` | You send | The answer adds |
+|---|---|---|
+| `hello` | nothing more | `Version`, `Commands` (1 on, 0 off), `Moves` (1 if this Asterisk can move a waiting caller), `Asterisk`, `Queues` (the queues that can be used). Answered even when commands are off. |
+| `line` | `Queue` | First one `OpenCallbackEntry` event for each entry, front to back, then the answer with `Count`. |
+| `move` | `Queue`; `Call` (the module's call ID) or `Uniqueid`; `Place`; `By` | `Call`, `Uniqueid`, `From` and `Place` (the places before and after), `By`; `Old` (the earlier call's ID) when the place was `old`. |
+| `put` | `Queue`; `Channel`; `Place`; `By` | `Channel`, `Call`, `Place`, `Joined`, `By`; `Old` when the place was `old`. `Joined` is 0 when the call was sent on its way but was not in the queue after four seconds (a join message may be playing); `Place` is then the place planned for it. A call that was already waiting in that queue is moved instead, and the answer has `Uniqueid` and `From` as well. |
+
+`Place` is `front`, `old` or a number from 1. `By` is a name for the call's history: letters,
+digits, spaces and `_ . @ -`, at most 40 characters; anything else is dropped.
+
+An `OpenCallbackEntry` has: `Ref`, `Queue`, `Place`, `Call`, `Uniqueid` and `Channel` (callers on
+the line only), `State` (`waiting` on the line, `returning` on their way back in, `saved`,
+`calling`, `lost`), `Number`, `Name`, `Joined` (when they first joined, in seconds since 1970),
+`Priority`, and `OldPlace` (set when `old` would move this caller forward).
+
+When `Ok` is 0, `Error` says why:
+
+| `Error` | Meaning |
+|---|---|
+| `off` | Commands are switched off. |
+| `bad_request` | The command is unknown, or a field is missing. |
+| `queue_not_watched` | The queue has no profile. |
+| `no_queue` | The phone system has no such queue. |
+| `no_such_call` | There is no such call in that queue. |
+| `gone` | The caller was answered or hung up meanwhile. |
+| `bad_place` | `Place` is not `front`, `old` or a number from 1. |
+| `no_old_place` | No earlier call was found to take a place from. |
+| `unsupported` | This Asterisk cannot move a waiting caller (it takes 18.20, 20.5, or 21 and later). Nothing was changed. |
+| `no_channel` | There is no such call on the phone system. |
+| `in_other_queue` | The call is waiting in another queue. It is left there. |
+| `refused` | The phone system did not make the change. `Place` is where the caller really is. |
+| `busy` | More than twenty commands are waiting. |
+| `timeout` | The phone system gave no picture of the queue within four seconds. If the changes had already been asked for, they may have been made: ask for the line. |
+| `error` | Something went wrong inside the service; its log says what. |
+
+Asterisk sends no event of its own when a caller's place changes. A program that shows the line
+should ask for it again when an answer arrives.
+
+Callers are moved by changing their queue priority (Asterisk's `QueueChangePriorityCaller` with
+`Immediate`), so they never leave the queue and nothing is written to the queue's log. Callers sent
+to the front get priorities from 100000 down, one less for each; a numbered place uses small
+priorities, raising the callers ahead only when there is no room between two neighbours. Neighbours
+are always given different priorities, so the order holds when one of them hangs up and keeps a
+saved place.
 
 ## If something is wrong
 

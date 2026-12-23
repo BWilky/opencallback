@@ -104,3 +104,100 @@ test('no place-in-line texts are sent on an out-of-date picture of the queue', f
     $h->tick(1);
     eq(2, count($h->texts()));
 });
+
+test('nothing is started on a queue the service has just changed', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->tick(10);
+    $h->requestCallback($a);
+    $h->sync();
+    $h->engine->distrust('400');
+    $h->engine->tick();
+    eq([], $h->pbx->calls);
+    $h->tick(1);
+    eq(1, count($h->pbx->calls));
+});
+
+test('a priority the phone system did not take is put right at the next picture', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->tick(1);
+    $id = $h->call($a)['id'];
+    $h->store->updateCall($id, ['priority' => 30]);
+    $h->engine->notePriority($a, 30);
+    $h->tick(1);
+    eq(0, $h->store->call($id)['priority']);
+});
+
+test('a caller who returns on a new call has that call\'s channel in their record', function () {
+    $h = new Harness();
+    $h->agents(0, 1);
+    $a = $h->join('6045550001');
+    $b = $h->join('6045550002');
+    $h->tick(120);
+    eq('PJSIP/trunk-' . $b, $h->call($b)['channel']);
+    $h->hangup($b);
+    eq('lost', $h->call($b)['state']);
+    $r = $h->flow->queueJoin('400', 'again1', '6045550002');
+    $h->join('6045550002', 'again1', $r['position']);
+    eq('PJSIP/trunk-again1', $h->call('again1')['channel']);
+    eq(1, count($h->store->activeForNumber('+16045550002')));
+});
+
+test('a caller seen again with no channel named keeps the one they have', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->engine->onCallerJoin('400', $a, 1, '6045550001', '', '', 0);
+    eq('PJSIP/trunk-' . $a, $h->call($a)['channel']);
+});
+
+test('late news that a caller left does not close the record the join step has just made for them', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->tick(10);
+    $old = $h->call($a)['id'];
+    // They left the queue by a key and were routed to its front. The join step ran before the service heard they had left.
+    $r = $h->flow->queueJoin('400', $a, '6045550001', 100000, 'front');
+    $h->engine->onCallerLeave('400', $a);
+    eq('exited', $h->store->call($old)['state']);
+    eq('waiting', $h->store->call($r['session'])['state']);
+    $h->line['400'] = [];
+    $h->prio[$a] = 100000;
+    $h->join('6045550001', $a);
+    $h->tick(1);
+    eq($r['session'], $h->call($a)['id']);
+    eq(1, count($h->store->activeForNumber('+16045550001')), 'in the line once');
+});
+
+test('late news of an answer goes to the call that was answered', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->tick(10);
+    $old = $h->call($a)['id'];
+    $r = $h->flow->queueJoin('400', $a, '6045550001', 5);
+    $h->engine->onAgentConnect('400', $a, 'Agent One');
+    eq('done', $h->store->call($old)['state']);
+    eq('waiting', $h->store->call($r['session'])['state']);
+});
+
+test('a call given a record at the join step that never reaches the queue is dropped after half a minute', function () {
+    $h = new Harness();
+    $r = $h->flow->queueJoin('400', 'n1', '6045550009', 100000, 'front');
+    $h->tick(20);
+    eq('waiting', $h->store->call($r['session'])['state']);
+    $h->tick(15);
+    eq('exited', $h->store->call($r['session'])['state']);
+});
+
+test('someone on their way back into the queue is still given two minutes', function () {
+    $h = new Harness();
+    $a = $h->join('6045550001');
+    $h->tick(10);
+    $id = $h->call($a)['id'];
+    $h->pressKey($a);
+    $h->flow->returnToQueue($id, 'back1');
+    $h->tick(60);
+    eq('requeued', $h->store->call($id)['state']);
+    $h->tick(70);
+    eq('exited', $h->store->call($id)['state']);
+});
