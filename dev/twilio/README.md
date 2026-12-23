@@ -4,9 +4,9 @@ The scenarios in `dev/pbx/` use pretend callers inside the test phone system and
 provider. The ones here do the same things over the real phone network: real numbers ring the test
 system, real texts are sent and answered, and call backs ring a real number.
 
-**State: written, never run against Twilio.** The scripts' own steps were tried against a stand-in
-for Twilio's API (`fake.php`), and the test system loads the SIP settings they write. The first run
-against real Twilio will need care; the list at the end says where to look first.
+**State:** all nine scenarios passed against real Twilio on 2026-12-22, with module version 0.10.0 and
+three borrowed Canadian numbers. Renting numbers was only tried against a stand-in for Twilio's API
+(`fake.php`). If a run fails for you, the list at the end says where to look first.
 
 ## What it needs
 
@@ -24,12 +24,28 @@ Check Twilio's price list for your country before you start.
 Copy `twilio.env.example` to `dev/local/twilio.env` and fill it in. Git ignores `dev/local/`, and
 the release package leaves out `dev/` altogether. The scripts read the sign-in and the numbers only
 from there and keep their notes (what was rented, the SIP password) in
-`dev/local/twilio-state.json`. No number and no key is written in any tracked file.
+`dev/local/phone-tests-state.json`. No number and no key is written in any tracked file.
 
-To use numbers you already have, put them in `OCB_NUMBER_BIZ`, `OCB_NUMBER_A` and `OCB_NUMBER_B`.
-A borrowed number is pointed at the test for its duration and put back as it was at teardown. The
-rig refuses a number that is connected to a SIP trunk, and one that already answers calls unless
-you add `OCB_REPOINT_OK=yes`. Do not borrow a line that is in real use.
+To use numbers you already have, so that nothing is rented, name all three:
+
+| Setting | The number |
+|---|---|
+| `OCB_NUMBER_BIZ` | the business line: its calls and texts go to the test system |
+| `OCB_NUMBER_B` | the caller who texts and is called back: its calls and texts are taken over |
+| `OCB_NUMBER_A` | the caller who only rings in and waits: only its texts are changed |
+| `OCB_NEVER` | numbers that must never be touched, separated by commas |
+
+- A borrowed number does its usual job again after `teardown`: its settings are saved before anything
+  is changed, put back, then read again and compared.
+- A number that already answers calls is refused as the business line or caller B unless you add
+  `OCB_REPOINT_OK=yes`. During the test its calls do not reach whatever they reach now.
+- A number on a SIP trunk is refused, except as caller A. It stays on its trunk and is never rung.
+- Whatever answers the numbers' texts is switched off for the test. A new Twilio number comes with a
+  demo that answers every text, and the module would read that as the caller's reply.
+
+Every request that changes something passes a gate (`guard.php`): it lets through calls and texts
+between the three numbers, their settings, and the SIP items the rig made, and refuses the rest. The
+test system takes calls only from A and B and can dial only B. Do not borrow a line in real use.
 
 ## Running it
 
@@ -61,23 +77,29 @@ After teardown the test system is back on its pretend numbers and practice texts
 |---|---|
 | text | B waits behind A and is cut off. A lost-call text really arrives at B's number, and Twilio reports it delivered. B rings in again and is back at place 2. |
 | reply | B is cut off, replies **1** by text, and is called back on the real number when it is their turn. The call shows the business line as the caller. B's phone presses 1 and an agent answers. |
-| menu | A presses 1 in the queue over a real call, confirms their number with 1, hangs up, is called back and reaches an agent. This is the test of key presses in both directions. |
+| menu | B presses 1 in the queue over a real call, confirms their number with 1, hangs up, is called back and reaches an agent. This is the test of key presses in both directions. |
 | place | B gets a place-in-line text while waiting, asks **?**, switches to a call back with **C**, hangs up, and cancels with **X**. |
-| decline | A asks for a call back, then presses 2 when called: it is cancelled. |
-| stop | B sends **STOP**, gets no more texts, then sends **START**. Runs only when named (`php real.php stop`) and only with numbers the rig rented. |
+| decline | B asks for a call back, then presses 2 when called: it is cancelled. |
+| missed | B does not answer the call back. It is tried again, then B's place is kept and ringing in takes it up. |
+| silent | The call back is picked up but no key is pressed, as by voicemail: it counts as a failed try. |
+| hangup | B hangs up in the call back menu. Their place is kept and a text says so. |
+| stop | B sends **STOP**, gets no more texts, then sends **START**. Runs only when named (`php real.php stop`), and only when B's number texts nobody outside the test. |
 
 The STOP test is kept apart on purpose. The phone companies remember STOP for a pair of numbers, so
-on a borrowed number that also gets other texts from the same sender it would end those too.
+on a number that also gets other texts from the same sender it would end those too.
 
 ## How it is wired
 
 - **Calls in.** The test system has no public address, so it signs in (registers) to a Twilio SIP
   domain. The business line's call instructions are one line of TwiML, served by Twilio's "echo"
   twimlet, that rings that sign-in. The call lands in queue 400.
-- **Calls out.** Call backs leave through a Twilio SIP trunk with the same sign-in, showing the
-  business line as the caller.
+- **Calls out.** Call backs leave through the same domain. Its instructions ring caller B, showing the
+  business line, whatever number was dialled: nobody else can be called. (A SIP trunk would be closer
+  to real use, but Twilio sends a trunk's sound to the address the phone system gives, which leads
+  nowhere from behind a home router. The setting that cures it, symmetric RTP, cannot be switched on
+  by a script.) The number and caller ID the module dialled with are checked on the test system.
 - **Callers.** A caller's call is placed through Twilio's API from that caller's number, with TwiML
-  saying what the caller does (wait, press keys, hang up). When a caller's number is rung, its own
+  saying what the caller does (wait, press keys, hang up). When caller B's number is rung, its own
   TwiML answers and presses 1 or 2.
 - **Texts.** The module sends through Twilio as it would in real use, and fetches replies by asking
   Twilio every few seconds. The callers' replies are sent through the API from their numbers.
@@ -97,7 +119,7 @@ curl -s http://127.0.0.1:8099/_made     # [] when teardown removed everything
 The stand-in answers the way these scripts expect Twilio to. It proves the scripts' own steps and
 bookkeeping, and that Asterisk accepts the settings. It says nothing about Twilio itself.
 
-## If the first real run fails, look here first
+## If a run fails, look here first
 
 1. **The test system does not sign in** (`asterisk -rx 'pjsip show registrations'`). Twilio wants a
    sign-in to last at least 600 seconds, which is what is asked for. Try `OCB_SIP_TRANSPORT=udp` in
@@ -109,10 +131,10 @@ bookkeeping, and that Asterisk accepts the settings. It says nothing about Twili
    addresses to `pjsip_custom_post.conf`.
 3. **One-way or no sound, or key presses not heard.** The test system sits behind Docker's and the
    router's address translation. Key presses are expected as RFC 4733 events; if they arrive as
-   tones instead, set `dtmf_mode=inband` on the `ocbtw-in` endpoint.
-4. **Call backs are refused by Twilio.** The trunk wants the number as `+` and digits and a caller
-   ID that is a number on the account. Both are set by `provision`; check `fwconsole opencallback
-   trace <id>` and Twilio's call log.
+   tones instead, set `dtmf_mode=inband` on the `ocbtw-in` and `ocbtw-out` endpoints.
+4. **Call backs are refused by Twilio.** The SIP domain needs the sign-in under its "Calls" as well as
+   its "Registrations". Both are set by `provision`; check `fwconsole opencallback trace <id>` and
+   Twilio's call log.
 5. **Texts fail.** In some countries a new number may not text until it is registered with the
    carriers (in the US, "A2P 10DLC"). The error number is in the module's report and in Twilio's
    message log.

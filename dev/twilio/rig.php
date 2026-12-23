@@ -11,19 +11,24 @@
  *
  * Everything private is read from dev/local/twilio.env (copy twilio.env.example there): the Twilio
  * sign-in and, if you would rather use numbers you already have than rent new ones, those numbers.
+ * With your own numbers nothing is rented or released: their settings are saved first, put back at
+ * teardown, and read again to make sure. guard.php refuses every request about any other number.
  * What the rig made is remembered in dev/local/twilio-state.json. Git ignores that whole folder.
  *
- * How the test system is reached without a public address: it registers with a Twilio SIP domain
- * (calls in arrive over that registration) and dials out through a Twilio SIP trunk with a password.
+ * How the test system is reached without a public address: it registers with a Twilio SIP domain.
+ * Calls in arrive over that registration and call backs leave through the same domain, whose
+ * instructions ring caller B and nobody else.
  * The numbers' call instructions are plain TwiML served by Twilio's "echo" twimlet.
  *
  * Dry run: with OCB_TWILIO_API=http://127.0.0.1:8099 in the environment (see fake.php) nothing is
  * rented, no sign-in is needed, and the test system keeps its practice text provider.
  */
 require_once __DIR__ . '/../pbx/rig.php';   // starts FreePBX and brings the test system's helpers
+require_once __DIR__ . '/guard.php';        // what these scripts may ask of Twilio
 
 const TW_LOCAL = __DIR__ . '/../local';
 const TW_ROLES = ['biz' => 'OCB_NUMBER_BIZ', 'a' => 'OCB_NUMBER_A', 'b' => 'OCB_NUMBER_B'];
+const TW_NEVER = 'OCB_NEVER';   // numbers that are never touched, separated by commas
 const TW_MARK = '; written by opencallback dev/twilio/rig.php';
 
 /** The address of the stand-in for Twilio (fake.php) when this is a dry run, else ''. */
@@ -50,9 +55,9 @@ function tw_env()
         }
         if (tw_fake() !== '') {
             $env = ['TWILIO_ACCOUNT_SID' => 'ACfake', 'TWILIO_API_KEY_SID' => 'SKfake', 'TWILIO_API_KEY_SECRET' => 'fake'] + $env;
-            // A dry run never takes numbers from the private file: it must not touch real ones.
-            foreach (TW_ROLES as $key) {
-                unset($env[$key]);
+            // A dry run never takes numbers from the private file: only made-up ones, from the environment.
+            foreach (array_merge(array_values(TW_ROLES), [TW_NEVER, 'OCB_REPOINT_OK']) as $key) {
+                $env[$key] = (string) getenv($key);
             }
         }
         if (empty($env['TWILIO_ACCOUNT_SID'])) {
@@ -73,11 +78,55 @@ function tw_login()
         : [$env['TWILIO_ACCOUNT_SID'], $env['TWILIO_AUTH_TOKEN']];
 }
 
-/** @return array [HTTP status, decoded answer] */
-function tw_request($method, $url, ?array $fields = null)
+/** The numbers that are never touched, as + and digits, however they were typed. */
+function tw_never()
 {
+    $out = [];
+    foreach (explode(',', tw_env()[TW_NEVER] ?? '') as $typed) {
+        $digits = preg_replace('/\D/', '', $typed);
+        if ($digits !== '') {
+            $out[] = '+' . (strlen($digits) === 10 ? '1' : '') . $digits;
+        }
+    }
+    return $out;
+}
+
+/** What the gate in guard.php goes by: who takes part, what is off limits, what this rig made. */
+function tw_may()
+{
+    $state = tw_state();
+    $may = ['numbers' => [], 'rented' => [], 'rent' => !tw_borrowing(), 'calls' => $GLOBALS['tw_calls'] ?? [], 'protected' => tw_never(),
+        'made' => array_values(array_filter([$state['domain'] ?? '', $state['credlist'] ?? '']))];
+    foreach ($state['numbers'] ?? [] as $n) {
+        $may['numbers'][$n['sid']] = $n['number'];
+        if (empty($n['own'])) {
+            $may['rented'][] = $n['sid'];
+        }
+    }
+    return $may;
+}
+
+/** Are the account's own numbers used (named in twilio.env), rather than rented ones? */
+function tw_borrowing()
+{
+    return (bool) array_filter(array_intersect_key(tw_env(), array_flip(TW_ROLES)));
+}
+
+/**
+ * Every request passes the gate first. $restoring is for teardown, which only touches the numbers taking
+ * part: it must finish even if one of them was put on the never-touch list since.
+ *
+ * @return array [HTTP status, decoded answer]
+ */
+function tw_request($method, $url, ?array $fields = null, $restoring = false)
+{
+    $refused = tw_guard($method, $url, $fields, ($restoring ? ['protected' => []] : []) + tw_may());
+    if ($refused !== null) {
+        tw_fail($refused);
+    }
+    $placing = $method === 'POST' && substr($url, -11) === '/Calls.json';
     if (tw_fake() !== '') {
-        $url = str_replace(['https://api.twilio.com', 'https://trunking.twilio.com'], [tw_fake() . '/api', tw_fake() . '/trunking'], $url);
+        $url = str_replace(['https://api.twilio.com', 'https://messaging.twilio.com'], [tw_fake() . '/api', tw_fake() . '/messaging'], $url);
     }
     $ch = curl_init($url);
     curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30,
@@ -89,12 +138,15 @@ function tw_request($method, $url, ?array $fields = null)
     $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     curl_close($ch);
     $json = json_decode((string) $body, true);
+    if ($placing && !empty($json['sid'])) {
+        $GLOBALS['tw_calls'][] = $json['sid'];
+    }
     return [$code, is_array($json) ? $json : []];
 }
 
-function tw($method, $path, ?array $fields = null)
+function tw($method, $path, ?array $fields = null, $restoring = false)
 {
-    return tw_request($method, 'https://api.twilio.com/2010-04-01/Accounts/' . tw_env()['TWILIO_ACCOUNT_SID'] . $path, $fields);
+    return tw_request($method, 'https://api.twilio.com/2010-04-01/Accounts/' . tw_env()['TWILIO_ACCOUNT_SID'] . $path, $fields, $restoring);
 }
 
 function tw_must(array $result, $what)
@@ -108,20 +160,40 @@ function tw_must(array $result, $what)
 
 function tw_state_file()
 {
-    return TW_LOCAL . (tw_fake() !== '' ? '/twilio-state.dryrun.json' : '/twilio-state.json');
+    return TW_LOCAL . (tw_fake() !== '' ? '/phone-tests-state.dryrun.json' : '/phone-tests-state.json');
 }
 
+/** What the rig must remember, above all how your numbers were before. Written whole or not at all. */
 function tw_state(?array $set = null)
 {
     $file = tw_state_file();
-    $state = is_file($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
+    $state = [];
+    if (is_file($file)) {
+        $state = json_decode((string) file_get_contents($file), true);
+        if (!is_array($state)) {
+            tw_fail("$file cannot be read. It says how to put your numbers back: do not delete it, repair it or restore a copy.");
+        }
+    }
     if ($set !== null) {
         $state = $set + $state;
         @mkdir(TW_LOCAL, 0700, true);
-        file_put_contents($file, json_encode($state, JSON_PRETTY_PRINT));
-        chmod($file, 0600);
+        $text = json_encode($state, JSON_PRETTY_PRINT);
+        $new = $file . '.new';
+        if ($text === false || file_put_contents($new, $text) !== strlen($text) || !chmod($new, 0600) || !rename($new, $file)) {
+            tw_fail("could not write $file. Nothing more is changed.");
+        }
     }
     return $state;
+}
+
+/** Only one of provision, the scenarios and teardown at a time: together they would undo each other's work. */
+function tw_lock()
+{
+    // Closed on exec ("e"), or the phone system the rig restarts would inherit it and hold it for good.
+    $GLOBALS['tw_lock'] = fopen(sys_get_temp_dir() . '/ocb-phone-tests.lock', 'ce');
+    if (!$GLOBALS['tw_lock'] || !flock($GLOBALS['tw_lock'], LOCK_EX | LOCK_NB)) {
+        tw_fail('another run of these scripts is still going: wait for it, or end it (pgrep -fa dev/twilio), then try again');
+    }
 }
 
 /** The number playing a part (biz, a or b), as +1... */
@@ -159,16 +231,51 @@ function tw_pause($seconds)
  */
 function tw_callee($how = 'accept')
 {
+    // Twilio does not pick up while instructions begin with a pause, so they begin with half a second of keying nothing.
+    $pickUp = '<Response><Play digits="w"/>';
     switch ($how) {
         case 'busy':
             return '<Response><Reject reason="busy"/></Response>';
         case 'silent':
-            return '<Response>' . tw_pause(120) . '</Response>';
+            return $pickUp . tw_pause(120) . '</Response>';
         case 'decline':
-            return '<Response>' . tw_pause(6) . '<Play digits="2"/>' . tw_pause(20) . '</Response>';
+            return $pickUp . tw_pause(6) . '<Play digits="2"/>' . tw_pause(20) . '</Response>';
         default:
-            return '<Response>' . tw_pause(6) . '<Play digits="1"/>' . tw_pause(180) . '</Response>';
+            return $pickUp . tw_pause(6) . '<Play digits="1"/>' . tw_pause(180) . '</Response>';
     }
+}
+
+/**
+ * Change some settings of a number taking part, and make sure nothing else changed with them. If
+ * something did, the number is put back as it was found and the run stops.
+ */
+function tw_change_number($role, array $fields)
+{
+    $n = tw_state()['numbers'][$role];
+    $path = '/IncomingPhoneNumbers/' . $n['sid'] . '.json';
+    $before = tw_number_settings(tw_must(tw('GET', $path), "reading {$n['number']}"));
+    $now = tw_number_settings(tw_must(tw('POST', $path, $fields), "changing {$n['number']}"));
+    $also = array_diff_key(tw_differences($before, $now), $fields);
+    if ($also) {
+        tw('POST', $path, array_intersect_key($before, $also + $fields));
+        tw_fail("changing {$n['number']} also changed " . implode(', ', array_keys($also)) . '; it was put back. Run teardown and look at the number.');
+    }
+}
+
+/** Put one of your own numbers back as it was before the test. Returns what still differs. */
+function tw_put_back(array $n)
+{
+    $path = '/IncomingPhoneNumbers/' . $n['sid'] . '.json';
+    $read = function () use ($path, $n) {
+        list($code, $json) = tw('GET', $path);
+        return $code === 200 ? tw_differences($n['before'], tw_number_settings($json)) : ['(could not be read)' => ['', "HTTP $code"]];
+    };
+    $differs = $read();
+    if ($differs && !isset($differs['(could not be read)'])) {
+        tw('POST', $path, array_intersect_key($n['before'], $differs), true);
+        $differs = $read();
+    }
+    return $differs;
 }
 
 /** Find one of the account's numbers. */
@@ -178,6 +285,77 @@ function tw_find_number($number)
     return $found['incoming_phone_numbers'][0] ?? null;
 }
 
+/** Check the numbers named in twilio.env and save how they are now. Changes nothing at Twilio. */
+function tw_borrow(array $state)
+{
+    $env = tw_env();
+    $never = tw_never();
+    if (!$never) {
+        tw_fail(TW_NEVER . ' is empty. List the numbers that must never be touched (your main line, an emergency line) before borrowing any.');
+    }
+    foreach ($never as $number) {
+        if (!preg_match('/^\+\d{11,15}$/', $number)) {
+            tw_fail(TW_NEVER . " holds $number, which is not a whole phone number");
+        }
+    }
+    $found = $named = [];
+    // First the names alone, so a slip in one of them stops everything before Twilio is asked at all.
+    foreach (TW_ROLES as $key) {
+        $number = $env[$key] ?? '';
+        if ($number === '') {
+            tw_fail("$key is empty. Name all three numbers, or none to rent them.");
+        }
+        if (in_array($number, $never, true)) {
+            tw_fail("$key={$number} is on the list of numbers that are never touched (" . TW_NEVER . ')');
+        }
+        if (in_array($number, $named, true)) {
+            tw_fail("$number is named twice");
+        }
+        $named[] = $number;
+    }
+    $inService = [];
+    foreach (tw_must(tw_request('GET', 'https://messaging.twilio.com/v1/Services?PageSize=100'), 'reading the messaging services')['services'] ?? [] as $service) {
+        $members = tw_must(tw_request('GET', "https://messaging.twilio.com/v1/Services/{$service['sid']}/PhoneNumbers?PageSize=1000"), 'reading a messaging service');
+        $inService = array_merge($inService, array_column($members['phone_numbers'] ?? [], 'phone_number'));
+    }
+    foreach (TW_ROLES as $role => $key) {
+        $number = $env[$key];
+        if (!empty($state['numbers'][$role])) {
+            if ($state['numbers'][$role]['number'] !== $number) {
+                tw_fail("$key changed since the last provision: run teardown first");
+            }
+            $found[$role] = $state['numbers'][$role];
+            continue;
+        }
+        $n = tw_find_number($number);
+        if (!$n || $n['phone_number'] !== $number) {
+            tw_fail("$key={$number} is not a number on this Twilio account (write it as +1 and ten digits)");
+        }
+        if (in_array($number, $inService, true)) {
+            tw_fail("$number belongs to a messaging service, which would go on answering its texts. Pick another number.");
+        }
+        if (strpos((string) $n['voice_url'], 'twimlets.com/echo') !== false) {
+            tw_fail("$number still has a test's instructions on it, so how it was before is not known here. Put it right in Twilio's console first.");
+        }
+        $onTrunk = !empty($n['trunk_sid']);
+        if ($onTrunk && $role !== 'a') {
+            tw_fail("$number is connected to a SIP trunk, so it looks like a line in real use. Only caller A may be: "
+                . 'they ring in and are never rung, so their calls can be left alone.');
+        }
+        $inUse = !$onTrunk && $role !== 'a'
+            && (!empty($n['voice_application_sid']) || (!empty($n['voice_url']) && strpos($n['voice_url'], 'demo.twilio.com') === false));
+        if ($inUse && ($env['OCB_REPOINT_OK'] ?? '') !== 'yes') {
+            tw_fail("$number already answers calls (" . (parse_url((string) $n['voice_url'], PHP_URL_HOST) ?: 'an application') . ").\n"
+                . 'The test would take its calls over until teardown. If that is fine, add OCB_REPOINT_OK=yes to dev/local/twilio.env.');
+        }
+        $found[$role] = ['sid' => $n['sid'], 'number' => $number, 'own' => true, 'before' => tw_number_settings($n)];
+    }
+    foreach ($found as $role => $n) {
+        echo "using your own number for $role: {$n['number']}" . ($role === 'a' ? ' (only its texts are changed)' : '') . "\n";
+    }
+    return tw_state(['numbers' => $found]);
+}
+
 function tw_provision()
 {
     $env = tw_env();
@@ -185,32 +363,11 @@ function tw_provision()
     $account = tw_must(tw('GET', '.json'), 'reading the account');
     echo 'account: ' . ($account['friendly_name'] ?? '?') . ' (' . ($account['status'] ?? '?') . ")\n";
 
+    if (tw_borrowing()) {
+        $state = tw_borrow($state);
+    }
     foreach (TW_ROLES as $role => $key) {
         if (!empty($state['numbers'][$role])) {
-            continue;
-        }
-        if (!empty($env[$key])) {
-            // A number the account already has: borrowed for the test and put back afterwards.
-            $n = tw_find_number($env[$key]);
-            if (!$n) {
-                tw_fail("$key={$env[$key]} is not a number on this Twilio account (write it as +1 and ten digits)");
-            }
-            if (!empty($n['trunk_sid'])) {
-                tw_fail("{$env[$key]} is connected to a SIP trunk, so it looks like a line in real use. Pick another number.");
-            }
-            $inUse = !empty($n['voice_application_sid']) || (!empty($n['voice_url']) && strpos($n['voice_url'], 'demo.twilio.com') === false);
-            if ($inUse && ($env['OCB_REPOINT_OK'] ?? '') !== 'yes') {
-                tw_fail("{$env[$key]} already answers calls (" . ($n['voice_url'] ?: $n['voice_application_sid']) . ").\n"
-                    . 'The test would take its calls over until teardown. If that is fine, add OCB_REPOINT_OK=yes to dev/local/twilio.env.');
-            }
-            if (!empty($n['sms_url']) || !empty($n['sms_application_sid'])) {
-                echo "note: texts to {$env[$key]} also go to " . ($n['sms_url'] ?: $n['sms_application_sid']) . ", which will see the test's replies too\n";
-            }
-            $state['numbers'][$role] = ['sid' => $n['sid'], 'number' => $n['phone_number'], 'own' => true, 'before' => [
-                'VoiceUrl' => (string) ($n['voice_url'] ?? ''), 'VoiceMethod' => (string) ($n['voice_method'] ?? 'POST'),
-                'VoiceApplicationSid' => (string) ($n['voice_application_sid'] ?? '')]];
-            $state = tw_state($state);
-            echo "using your own number for $role: {$n['phone_number']}\n";
             continue;
         }
         $country = $env['OCB_RENT_COUNTRY'] ?? 'CA';
@@ -247,38 +404,34 @@ function tw_provision()
             'making the SIP sign-in');
         $state = tw_state(['sip_user' => 'ocbpbx', 'sip_password' => $password]);
     }
+    $biz = $state['numbers']['biz']['number'];
     if (empty($state['domain'])) {
         // A dry run uses a name that leads nowhere, so the test system never knocks on Twilio's door.
         $name = tw_fake() !== '' ? 'ocbtest-dryrun.sip.invalid' : 'ocbtest-' . bin2hex(random_bytes(4)) . '.sip.twilio.com';
-        $domain = tw_must(tw('POST', '/SIP/Domains.json', ['DomainName' => $name, 'FriendlyName' => 'ocb-test', 'SipRegistration' => 'true']),
-            'making the SIP domain');
+        // Whatever the test system dials through the domain, this rings caller B. It counts as answered when B answers.
+        $domain = tw_must(tw('POST', '/SIP/Domains.json', ['DomainName' => $name, 'FriendlyName' => 'ocb-test', 'SipRegistration' => 'true',
+            'VoiceMethod' => 'GET', 'VoiceUrl' => tw_echo('<Response><Dial answerOnBridge="true" timeout="40" callerId="' . $biz . '"><Number>'
+                . $state['numbers']['b']['number'] . '</Number></Dial></Response>')]), 'making the SIP domain');
         $state = tw_state(['domain' => $domain['sid'], 'domain_name' => $name]);
     }
-    if (empty($state['domain_mapped'])) {
-        tw_must(tw('POST', '/SIP/Domains/' . $state['domain'] . '/Auth/Registrations/CredentialListMappings.json',
-            ['CredentialListSid' => $state['credlist']]), 'allowing registrations');
-        $state = tw_state(['domain_mapped' => true]);
-    }
-    if (empty($state['trunk'])) {
-        $name = tw_fake() !== '' ? 'ocbtest-dryrun.pstn.invalid' : 'ocbtest-' . bin2hex(random_bytes(4)) . '.pstn.twilio.com';
-        $trunk = tw_must(tw_request('POST', 'https://trunking.twilio.com/v1/Trunks', ['FriendlyName' => 'ocb-test', 'DomainName' => $name]),
-            'making the SIP trunk');
-        $state = tw_state(['trunk' => $trunk['sid'], 'trunk_name' => $name]);
-    }
-    if (empty($state['trunk_mapped'])) {
-        tw_must(tw_request('POST', 'https://trunking.twilio.com/v1/Trunks/' . $state['trunk'] . '/CredentialLists',
-            ['CredentialListSid' => $state['credlist']]), 'giving the trunk its sign-in');
-        $state = tw_state(['trunk_mapped' => true]);
+    foreach (['Registrations' => 'signing in', 'Calls' => 'calling out'] as $kind => $what) {
+        if (empty($state['domain_' . $kind])) {
+            tw_must(tw('POST', '/SIP/Domains/' . $state['domain'] . "/Auth/$kind/CredentialListMappings.json",
+                ['CredentialListSid' => $state['credlist']]), "allowing $what");
+            $state = tw_state(['domain_' . $kind => true]);
+        }
     }
 
-    // Calls to the business line ring the test system; calls to a caller's number are answered by TwiML.
-    tw_must(tw('POST', '/IncomingPhoneNumbers/' . $state['numbers']['biz']['sid'] . '.json', ['VoiceMethod' => 'GET', 'VoiceUrl' =>
-        tw_echo('<Response><Dial><Sip>sip:' . $state['sip_user'] . '@' . $state['domain_name'] . '</Sip></Dial></Response>')]),
-        'pointing the business line at the test system');
-    foreach (['a', 'b'] as $role) {
-        tw_must(tw('POST', '/IncomingPhoneNumbers/' . $state['numbers'][$role]['sid'] . '.json', ['VoiceMethod' => 'GET',
-            'VoiceUrl' => tw_echo(tw_callee('accept'))]), "setting up caller $role");
-    }
+    // Calls to the business line ring the test system; calls to caller B's number are answered by TwiML.
+    // An application set on a number would win over its address, so it is cleared; a fallback could ring
+    // a real phone, so it is too. So is whatever answers its texts: an automatic reply would look like
+    // the caller texting back. Caller A only rings in, so what their number does with calls is left alone.
+    $quiet = ['SmsUrl' => '', 'SmsFallbackUrl' => '', 'SmsApplicationSid' => ''];
+    $voice = ['VoiceApplicationSid' => '', 'VoiceFallbackUrl' => '', 'VoiceMethod' => 'GET'];
+    tw_change_number('biz', ['VoiceUrl' => tw_echo('<Response><Dial answerOnBridge="true"><Sip>sip:' . $state['sip_user'] . '@'
+        . $state['domain_name'] . '</Sip></Dial></Response>')] + $voice + $quiet);
+    tw_change_number('a', $quiet);
+    tw_change_number('b', ['VoiceUrl' => tw_echo(tw_callee('accept'))] + $voice + $quiet);
     tw_configure_pbx($state);
     echo "done\n";
 }
@@ -287,7 +440,7 @@ function tw_provision()
 function tw_pbx_fields()
 {
     return [['sms_provider', 'sms_from', 'twilio_account_sid', 'twilio_key_sid', 'twilio_secret', 'inbound_mode', 'poll_seconds'],
-        ['public_number', 'cid', 'dial_context', 'dial_format']];
+        ['public_number', 'cid', 'dial_context', 'dial_format', 'text_patterns']];
 }
 
 function tw_store()
@@ -299,7 +452,6 @@ function tw_store()
 function tw_pbx_files(array $state)
 {
     $d = $state['domain_name'];
-    $t = $state['trunk_name'];
     $tcp = (tw_env()['OCB_SIP_TRANSPORT'] ?? 'tcp') !== 'udp';
     $transport = $tcp ? 'ocbtw-tcp' : '0.0.0.0-udp';
     $param = $tcp ? '\;transport=tcp' : '';   // a bare semicolon starts a comment in Asterisk's files
@@ -311,14 +463,27 @@ function tw_pbx_files(array $state)
         . "expiration=600\nline=yes\nendpoint=ocbtw-in\n\n"
         . "[ocbtw-in]\ntype=endpoint\ntransport=$transport\ncontext=ocbtest-twilio-in\ndisallow=all\nallow=ulaw\n"
         . "direct_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\ndtmf_mode=rfc4733\n\n"
-        // Calls out: through the SIP trunk, with the same sign-in.
-        . "[ocbtw-out]\ntype=aor\ncontact=sip:$t$param\n\n"
+        // Calls out: through the same domain and sign-in.
+        . "[ocbtw-out]\ntype=aor\ncontact=sip:$d$param\n\n"
         . "[ocbtw-out]\ntype=endpoint\ntransport=$transport\ncontext=ocbtest-twilio-in\ndisallow=all\nallow=ulaw\naors=ocbtw-out\n"
-        . "outbound_auth=ocbtw-auth\nfrom_domain=$t\ndirect_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\ndtmf_mode=rfc4733\n";
-    $dialplan = "[ocbtest-twilio-in]\nexten => ocbin,1,NoOp(from Twilio: \${CALLERID(all)})\n same => n,Goto(ext-queues,400,1)\n"
+        . "outbound_auth=ocbtw-auth\nfrom_domain=$d\ndirect_media=no\nrtp_symmetric=yes\nforce_rport=yes\nrewrite_contact=yes\ndtmf_mode=rfc4733\n";
+    // Only the callers taking part get into the queue, and only caller B can be dialled: whatever goes
+    // wrong in a test, nobody else is texted or called.
+    $callers = $dial = '';
+    foreach (['a', 'b'] as $role) {
+        if (!empty($state['numbers'][$role]['number'])) {
+            $callers .= ($callers !== '' ? ' | ' : '') . '"${CALLERID(num):-10}" = "' . substr($state['numbers'][$role]['number'], -10) . '"';
+        }
+    }
+    if (!empty($state['numbers']['b']['number'])) {
+        $dial = "exten => {$state['numbers']['b']['number']},1,NoOp(call back through Twilio to \${EXTEN} showing \${CALLERID(num)})\n"
+            . " same => n,Set(GLOBAL(OCBT_RANG)=\${EXTEN}|\${CALLERID(num)}|\${CALLERID(name)})\n"
+            . " same => n,Dial(PJSIP/\${EXTEN}@ocbtw-out,45)\n same => n,Hangup()\n";
+    }
+    $dialplan = "[ocbtest-twilio-in]\nexten => ocbin,1,NoOp(from Twilio: \${CALLERID(all)})\n"
+        . " same => n,GotoIf(\$[" . ($callers ?: '0') . "]?ext-queues,400,1)\n same => n,Hangup(21)\n"
         . "exten => _[+0-9].,1,Goto(ocbin,1)\nexten => s,1,Goto(ocbin,1)\n\n"
-        . "[ocbtest-twilio-out]\nexten => _+X.,1,NoOp(call back through Twilio to \${EXTEN} showing \${CALLERID(num)})\n"
-        . " same => n,Dial(PJSIP/\${EXTEN}@ocbtw-out,45)\n same => n,Hangup()\nexten => _X.,1,Goto(+\${EXTEN},1)\n";
+        . "[ocbtest-twilio-out]\n{$dial}exten => _X.,1,Goto(+\${EXTEN},1)\nexten => i,1,Hangup(21)\n";
     return ['/etc/asterisk/pjsip_custom_post.conf' => $sip, '/etc/asterisk/extensions_custom.conf' => $dialplan];
 }
 
@@ -373,12 +538,13 @@ function tw_configure_pbx(array $state)
         }
     }
     $store->saveProfile($profile['id'], $profile['name'], ['public_number' => $biz, 'cid' => 'Callback Test <' . $biz . '>',
-        'dial_context' => 'ocbtest-twilio-out', 'dial_format' => 'e164'] + $profile);
+        'dial_context' => 'ocbtest-twilio-out', 'dial_format' => 'e164',
+        'text_patterns' => $state['numbers']['a']['number'] . "\n" . $state['numbers']['b']['number']] + $profile);
     echo "restarting the test system...\n";
     if (!tw_restart_pbx()) {
         tw_fail('the test system did not come back after the restart: look at /var/log/asterisk/full');
     }
-    echo tw_registered(45) ? "the test system is signed in to Twilio\n"
+    echo tw_registered(tw_fake() !== '' ? 0 : 45) ? "the test system is signed in to Twilio\n"
         : "the test system is NOT signed in to Twilio yet: see  asterisk -rx 'pjsip show registrations'\n";
 }
 
@@ -398,7 +564,7 @@ function tw_registered($seconds = 0)
 /** Take the rig's files out of the test system and put the module's settings back as they were. */
 function tw_restore_pbx(array $state)
 {
-    foreach (array_keys(tw_pbx_files(['domain_name' => '', 'trunk_name' => '', 'sip_user' => '', 'sip_password' => ''] + $state)) as $file) {
+    foreach (array_keys(tw_pbx_files(['domain_name' => '', 'sip_user' => '', 'sip_password' => ''] + $state)) as $file) {
         tw_write_block($file, '');
     }
     if (!empty($state['pbx_before'])) {
@@ -413,6 +579,20 @@ function tw_restore_pbx(array $state)
     echo tw_restart_pbx() ? "the test system is back as it was\n" : "the test system did not come back: look at /var/log/asterisk/full\n";
 }
 
+/** End calls between the numbers taking part that a stopped run left behind. */
+function tw_end_calls(array $state)
+{
+    $numbers = array_column($state['numbers'] ?? [], 'number');
+    foreach (['queued', 'ringing', 'in-progress'] as $status) {
+        foreach (tw('GET', '/Calls.json?' . http_build_query(['Status' => $status, 'PageSize' => 100]))[1]['calls'] ?? [] as $c) {
+            if (in_array($c['from'], $numbers, true) && in_array($c['to'], $numbers, true)) {
+                $GLOBALS['tw_calls'][] = $c['sid'];
+                tw('POST', '/Calls/' . $c['sid'] . '.json', ['Status' => 'completed'], true);
+            }
+        }
+    }
+}
+
 function tw_teardown()
 {
     $state = tw_state();
@@ -420,28 +600,40 @@ function tw_teardown()
         echo "nothing to take down\n";
         return;
     }
+    // Nothing may still be calling or texting while the numbers go back to their usual jobs.
+    exec('fwconsole opencallback stop 2>&1');
+    rig_cli('channel request hangup all');
+    tw_end_calls($state);
+    if (!empty($state['stopped'])) {
+        // A STOP test was cut short: without this, the number would stay opted out of the business line's texts.
+        list($code) = tw('POST', '/Messages.json', ['From' => $state['stopped'], 'To' => $state['numbers']['biz']['number'], 'Body' => 'START'], true);
+        echo "texted START for {$state['stopped']}, after an unfinished STOP test: HTTP $code\n";
+    }
     $left = [];
     $gone = function ($code) {
         return ($code >= 200 && $code < 300) || $code === 404;
     };
     foreach ($state['numbers'] ?? [] as $role => $n) {
         if (!empty($n['own'])) {
-            list($code) = tw('POST', '/IncomingPhoneNumbers/' . $n['sid'] . '.json', $n['before']);
-            echo "your number $role {$n['number']} answers calls as before: HTTP $code\n";
-        } else {
-            list($code) = tw('DELETE', '/IncomingPhoneNumbers/' . $n['sid'] . '.json');
-            echo "released $role {$n['number']}: HTTP $code\n";
+            $differs = tw_put_back($n);
+            echo "your number $role {$n['number']}: " . ($differs ? 'NOT as before, ' . implode(', ', array_keys($differs)) . ' differ'
+                : 'settings are exactly as before') . "\n";
+            if ($differs) {
+                $left['numbers'][$role] = $n;
+            }
+            continue;
         }
+        list($code) = tw('DELETE', '/IncomingPhoneNumbers/' . $n['sid'] . '.json');
+        echo "released $role {$n['number']}: HTTP $code\n";
         if (!$gone($code)) {
             $left['numbers'][$role] = $n;
         }
     }
-    foreach ([['trunk', 'trunk'], ['domain', 'SIP domain'], ['credlist', 'credential list']] as list($key, $label)) {
+    foreach ([['domain', 'SIP domain'], ['credlist', 'credential list']] as list($key, $label)) {
         if (empty($state[$key])) {
             continue;
         }
-        list($code) = $key === 'trunk' ? tw_request('DELETE', 'https://trunking.twilio.com/v1/Trunks/' . $state[$key])
-            : tw('DELETE', ($key === 'domain' ? '/SIP/Domains/' : '/SIP/CredentialLists/') . $state[$key] . '.json');
+        list($code) = tw('DELETE', ($key === 'domain' ? '/SIP/Domains/' : '/SIP/CredentialLists/') . $state[$key] . '.json');
         echo "$label: HTTP $code\n";
         if (!$gone($code)) {
             $left[$key] = $state[$key];
@@ -455,6 +647,14 @@ function tw_teardown()
         tw_fail("NOT everything was removed (see above). It is still on the Twilio account; run teardown again, or remove it in Twilio's console:\n"
             . json_encode($left, JSON_PRETTY_PRINT));
     }
+    foreach (['Domains' => 'domains', 'CredentialLists' => 'credential_lists'] as $path => $key) {
+        // One made by a request whose answer was lost would not be on record here.
+        foreach (tw('GET', "/SIP/$path.json?PageSize=100")[1][$key] ?? [] as $thing) {
+            if (($thing['friendly_name'] ?? '') === 'ocb-test') {
+                echo "note: Twilio still has another \"ocb-test\" under SIP > $path ({$thing['sid']}); remove it in Twilio's console\n";
+            }
+        }
+    }
     echo "everything this rig made is gone\n";
 }
 
@@ -465,6 +665,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
             echo 'sign-in works: ' . ($a['friendly_name'] ?? '?') . ' (' . ($a['status'] ?? '?') . ")\n";
             break;
         case 'provision':
+            tw_lock();
             tw_provision();
             break;
         case 'status':
@@ -476,6 +677,7 @@ if (PHP_SAPI === 'cli' && isset($argv[0]) && realpath($argv[0]) === __FILE__) {
             }
             break;
         case 'teardown':
+            tw_lock();
             tw_teardown();
             break;
         default:

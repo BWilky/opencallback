@@ -10,11 +10,13 @@
  *   OCB_TWILIO_API=http://127.0.0.1:8099 php dev/twilio/rig.php teardown
  *
  * GET /_made lists everything it still holds (empty after a clean teardown).
+ * POST /_seed adds a number the account already has, to try borrowing: PhoneNumber and any settings.
  */
+require_once __DIR__ . '/guard.php';
 $file = sys_get_temp_dir() . '/ocb-fake-twilio.json';
 $db = is_file($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
-$db += ['numbers' => [], 'credlists' => [], 'credentials' => [], 'domains' => [], 'mappings' => [], 'trunks' => [],
-    'trunk_credlists' => [], 'messages' => [], 'calls' => [], 'seq' => 0];
+$db += ['numbers' => [], 'credlists' => [], 'credentials' => [], 'domains' => [], 'mappings' => [],
+    'messages' => [], 'calls' => [], 'seq' => 0];
 
 $method = $_SERVER['REQUEST_METHOD'];
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -57,31 +59,28 @@ if ($path === '/_reset') {
     $db = ['seq' => 0];
     return $answer(200);
 }
+/** The number settings in a request, by the names Twilio shows them under. */
+$settings = function () use ($post) {
+    $out = [];
+    foreach (TW_NUMBER_SETTINGS as $write => $read) {
+        if (isset($post[$write])) {
+            $out[$read] = $post[$write];
+        }
+    }
+    return $out;
+};
+if ($path === '/_seed' && $method === 'POST') {
+    $id = $sid('PN');
+    $db['numbers'][$id] = ['sid' => $id, 'phone_number' => $post['PhoneNumber']] + $settings();
+    return $answer(201, $db['numbers'][$id]);
+}
 if (empty($_SERVER['PHP_AUTH_USER'])) {
     return $answer(401, ['code' => 20003, 'message' => 'Authenticate']);
 }
 
-// ---- SIP trunks ---------------------------------------------------------------------------
-if (preg_match('#^/trunking/v1/Trunks(?:/(TK\w+)(/CredentialLists)?)?$#', $path, $m)) {
-    if (empty($m[1])) {
-        if (substr((string) ($post['DomainName'] ?? ''), -8) !== '.invalid' && substr((string) ($post['DomainName'] ?? ''), -16) !== '.pstn.twilio.com') {
-            return $answer(400, ['code' => 21245, 'message' => 'DomainName must end with pstn.twilio.com']);
-        }
-        $id = $sid('TK');
-        $db['trunks'][$id] = ['sid' => $id, 'friendly_name' => $post['FriendlyName'] ?? '', 'domain_name' => $post['DomainName']];
-        return $answer(201, $db['trunks'][$id]);
-    }
-    if (!empty($m[2])) {
-        if (!isset($db['trunks'][$m[1]], $db['credlists'][$post['CredentialListSid'] ?? ''])) {
-            return $answer(404, ['code' => 20404, 'message' => 'no such trunk or credential list']);
-        }
-        $db['trunk_credlists'][$m[1]] = $post['CredentialListSid'];
-        return $answer(201, ['sid' => $post['CredentialListSid'], 'trunk_sid' => $m[1]]);
-    }
-    unset($db['trunk_credlists'][$m[1]]);
-    return $thing('trunks', $m[1]);
+if (strpos($path, '/messaging/') === 0) {
+    return $answer(200, ['services' => []]);
 }
-
 if (!preg_match('#^/api/2010-04-01/Accounts/(AC\w+)(\.json|/.*)$#', $path, $m)) {
     return $answer(404, ['code' => 20404, 'message' => 'the fake does not know ' . $path]);
 }
@@ -118,16 +117,14 @@ if ($rest === '/IncomingPhoneNumbers.json') {
     return $answer(201, $db['numbers'][$id]);
 }
 if (preg_match('#^/IncomingPhoneNumbers/(PN\w+)\.json$#', $rest, $x)) {
-    $fields = [];
-    foreach (['VoiceUrl' => 'voice_url', 'VoiceMethod' => 'voice_method', 'VoiceApplicationSid' => 'voice_application_sid'] as $from => $to) {
-        if (isset($post[$from])) {
-            $fields[$to] = $post[$from];
-        }
-    }
+    $fields = $settings();
     return $thing('numbers', $x[1], $fields);
 }
 
 // ---- SIP sign-ins and domains -------------------------------------------------------------
+if (preg_match('#^/SIP/(Domains|CredentialLists)\.json$#', $rest, $x) && $method === 'GET') {
+    return $answer(200, $x[1] === 'Domains' ? ['domains' => array_values($db['domains'])] : ['credential_lists' => array_values($db['credlists'])]);
+}
 if ($rest === '/SIP/CredentialLists.json' && $method === 'POST') {
     $id = $sid('CL');
     $db['credlists'][$id] = ['sid' => $id, 'friendly_name' => $post['FriendlyName'] ?? ''];
@@ -144,7 +141,7 @@ if (preg_match('#^/SIP/CredentialLists/(CL\w+)/Credentials\.json$#', $rest, $x) 
 }
 if (preg_match('#^/SIP/CredentialLists/(CL\w+)\.json$#', $rest, $x)) {
     if ($method === 'DELETE') {
-        if (in_array($x[1], $db['mappings'], true) || in_array($x[1], $db['trunk_credlists'], true)) {
+        if (in_array($x[1], $db['mappings'], true)) {
             return $answer(400, ['code' => 21705, 'message' => 'the credential list is still in use']);
         }
         foreach ($db['credentials'] as $id => $c) {
@@ -161,19 +158,19 @@ if ($rest === '/SIP/Domains.json' && $method === 'POST') {
         return $answer(400, ['code' => 21245, 'message' => 'DomainName must end with sip.twilio.com']);
     }
     $id = $sid('SD');
-    $db['domains'][$id] = ['sid' => $id, 'domain_name' => $name, 'sip_registration' => ($post['SipRegistration'] ?? '') === 'true'];
+    $db['domains'][$id] = ['sid' => $id, 'domain_name' => $name, 'friendly_name' => $post['FriendlyName'] ?? '', 'sip_registration' => ($post['SipRegistration'] ?? '') === 'true'];
     return $answer(201, $db['domains'][$id]);
 }
-if (preg_match('#^/SIP/Domains/(SD\w+)/Auth/Registrations/CredentialListMappings\.json$#', $rest, $x) && $method === 'POST') {
+if (preg_match('#^/SIP/Domains/(SD\w+)/Auth/(Registrations|Calls)/CredentialListMappings\.json$#', $rest, $x) && $method === 'POST') {
     if (!isset($db['domains'][$x[1]], $db['credlists'][$post['CredentialListSid'] ?? ''])) {
         return $answer(404, ['code' => 20404, 'message' => 'no such domain or credential list']);
     }
-    $db['mappings'][$x[1]] = $post['CredentialListSid'];
+    $db['mappings'][$x[1] . $x[2]] = $post['CredentialListSid'];
     return $answer(201, ['sid' => $post['CredentialListSid']]);
 }
 if (preg_match('#^/SIP/Domains/(SD\w+)\.json$#', $rest, $x)) {
     if ($method === 'DELETE') {
-        unset($db['mappings'][$x[1]]);
+        unset($db['mappings'][$x[1] . 'Registrations'], $db['mappings'][$x[1] . 'Calls']);
     }
     return $thing('domains', $x[1]);
 }
