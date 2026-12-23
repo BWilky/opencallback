@@ -7,6 +7,13 @@ error_reporting(E_ALL);
 set_error_handler(function ($no, $str, $file, $line) {
     throw new ErrorException($str, 0, $no, $file, $line);
 });
+if (!function_exists('_')) {
+    // Plain PHP has no gettext. FreePBX always provides _(), so the module may count on it.
+    function _($text)
+    {
+        return $text;
+    }
+}
 require __DIR__ . '/../lib/autoload.php';
 require __DIR__ . '/lib.php';
 if (is_file(__DIR__ . '/Harness.php')) {
