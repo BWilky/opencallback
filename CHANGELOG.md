@@ -10,8 +10,14 @@
   agent answers, and stays out of the call history.
 
 Tried the same way as 0.9.0: on a FreePBX 17 / Asterisk 22 test system with simulated callers, and
-by its unit tests on PHP 7.4 and 8.2. Not yet tried on real phone lines, on FreePBX 16, or with
-queues that ring instead of playing hold music.
+by its unit tests on PHP 7.4 and 8.2.
+
+After the release, the nine real-phone scenarios in `dev/twilio/` passed with this version: real
+calls and texts between Twilio numbers, covering lost calls, call backs from the queue menu and by
+text reply, place-in-line texts, declined, missed and unanswered call backs, and STOP.
+
+Not yet tried: the spoken place on a real phone line, FreePBX 16, and queues that ring instead of
+playing hold music.
 
 ## 0.9.0
 
