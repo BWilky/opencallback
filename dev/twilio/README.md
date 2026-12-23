@@ -4,8 +4,8 @@ The scenarios in `dev/pbx/` use pretend callers inside the test phone system and
 provider. The ones here do the same things over the real phone network: real numbers ring the test
 system, real texts are sent and answered, and call backs ring a real number.
 
-**State:** all ten scenarios passed against real Twilio on 2026-12-22, with module version 0.10.0 and
-three borrowed Canadian numbers. Renting numbers was only tried against a stand-in for Twilio's API
+**State:** all eleven scenarios passed against real Twilio on 2026-12-22, with module version 0.10.0
+and borrowed Canadian numbers. Renting numbers was only tried against a stand-in for Twilio's API
 (`fake.php`). If a run fails for you, the list at the end says where to look first.
 
 ## What it needs
@@ -34,6 +34,7 @@ To use numbers you already have, so that nothing is rented, name all three:
 | `OCB_NUMBER_B` | the caller who texts and is called back: its calls and texts are taken over |
 | `OCB_NUMBER_A` | the caller who only rings in and waits: only its texts are changed |
 | `OCB_NEVER` | numbers that must never be touched, separated by commas |
+| `OCB_MORE_CALLERS` | optional: more callers (C, D, E …) who only ring the business line, separated by commas. Nothing on these numbers is changed, and they are never rung or texted. The "five" test needs three. |
 
 - A borrowed number does its usual job again after `teardown`: its settings are saved before anything
   is changed, put back, then read again and compared.
@@ -44,9 +45,10 @@ To use numbers you already have, so that nothing is rented, name all three:
   demo that answers every text, and the module would read that as the caller's reply.
 
 Every request that changes something passes a gate (`guard.php`): it lets through calls and texts
-between the three numbers, their settings, the SIP items the rig made and the deleting of recordings
-it made, and refuses the rest. The
-test system takes calls only from A and B and can dial only B. Do not borrow a line in real use.
+between the three numbers, calls from the extra callers to the business line, the three numbers'
+settings, the SIP items the rig made and the deleting of recordings it made, and refuses the rest.
+The test system takes calls only from the callers named and can dial only B. Do not borrow a line in
+real use.
 
 ## Running it
 
@@ -86,6 +88,7 @@ After teardown the test system is back on its pretend numbers and practice texts
 | hangup | B hangs up in the call back menu. Their place is kept and a text says so. |
 | stop | B sends **STOP**, gets no more texts, then sends **START**. Runs only when named (`php real.php stop`), and only when B's number texts nobody outside the test. |
 | spoken | B's saved place is ahead of A, who is alone on hold. The module tells A "there are 2 calls waiting", twice. A's call is recorded, and the voice must be in the recording as often, as long and at the time the module says. Runs only when named (`php real.php spoken`). |
+| five | C, D, B, A and E ring in, in that order, and wait together. B saves their place from the phone menu, D is cut off and rings in again. The places must stay 1 to 5 throughout, Asterisk's own queue must agree, B must be called back between D and A, and all five must be answered in the order they rang, the last two by two agents at once. Runs only when named (`php real.php five`); needs `OCB_MORE_CALLERS`. |
 
 The "spoken" test records caller A's call at Twilio: silence (the hold music is switched off for it)
 and the queue's own prompts. The recording is fetched, measured and deleted at both ends straight away.

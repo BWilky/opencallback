@@ -42,6 +42,8 @@ function tw_differences(array $before, array $now)
  * May this request be made? Returns null when it may, else why not.
  *
  * $may: numbers    sid => +number, the numbers taking part
+ *       callers    +numbers that may only ring the business line: never rung, texted or changed
+ *       line       the business line, +number
  *       rented     sids of those the rig rented itself
  *       rent       may it rent?
  *       protected  +numbers that are never touched, whatever the rest says
@@ -66,6 +68,13 @@ function tw_guard($method, $url, ?array $fields, array $may)
     }
     $path = $m[1];
 
+    if ($path === '/Calls.json' && $method === 'POST') {
+        $line = (string) ($may['line'] ?? '');
+        if ($line !== '' && !in_array($line, $protected, true) && ($fields['To'] ?? '') === $line
+            && in_array($fields['From'] ?? '', array_diff($may['callers'] ?? [], $protected), true)) {
+            return null;
+        }
+    }
     if (($path === '/Calls.json' || $path === '/Messages.json') && $method === 'POST') {
         foreach (['From', 'To'] as $end) {
             if (!in_array((string) ($fields[$end] ?? ''), $numbers, true)) {

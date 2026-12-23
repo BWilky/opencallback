@@ -8,6 +8,7 @@
  *   php real.php text menu    run those whose name contains "text" or "menu"
  *   php real.php stop         the STOP test; only runs when named, and only when caller B's number texts nobody else
  *   php real.php spoken       the spoken place in line; only runs when named, because it records caller A's call
+ *   php real.php five         five callers at once; only runs when named, and needs three extra callers (OCB_MORE_CALLERS)
  *   php real.php selftest     try this script's own Twilio steps (meant for the dry run, see fake.php)
  *
  * No number and no sign-in is written in this file: they come from dev/local/ (see rig.php).
@@ -53,7 +54,7 @@ function real_phone($role, $how)
 /** B asks for a call back from the queue's menu: 8 seconds in the queue, 1 for the menu, the prompts, 1 to confirm, hang up. */
 function real_menu_call()
 {
-    real_call('b', tw_pause(8) . '<Play digits="1"/>' . tw_pause(14) . '<Play digits="1"/>' . tw_pause(8) . '<Hangup/>');
+    return real_call('b', tw_pause(8) . '<Play digits="1"/>' . tw_pause(14) . '<Play digits="1"/>' . tw_pause(8) . '<Hangup/>');
 }
 
 /**
@@ -497,6 +498,106 @@ $onlyWhenNamed['spoken: a caller on hold hears their true place on a real line, 
     }
 };
 
+$onlyWhenNamed['five: five callers at once, one saving a place and one cut off, are answered in the order they rang'] = function () {
+    if (count(tw_state()['callers'] ?? []) < 3) {
+        throw new ScenarioFailed('three extra callers are needed: name them in OCB_MORE_CALLERS (dev/local/twilio.env), then teardown and provision');
+    }
+    $order = ['c', 'd', 'b', 'a', 'e'];   // as they ring in: b, who can be called back, is in the middle
+    $who = array_combine($order, array_map('tw_number', $order));
+    $places = function () use ($who) {
+        return array_map(function ($number) {
+            return (int) (callOf($number)['position'] ?? 0);
+        }, $who);
+    };
+    $expect = function (array $want, $what) use ($places) {
+        waitFor(function () use ($places, $want) {
+            return $places() == $want;
+        }, 20, $what . ': ' . json_encode($want));
+    };
+    // Who Asterisk's own queue holds, front to back: each channel in it is matched to a caller's record.
+    // A caller is recorded as back a moment before they are in the queue, so this waits a little.
+    $queue = function ($want, $what) use ($who) {
+        $have = [];
+        try {
+            waitFor(function () use ($who, $want, &$have) {
+                $have = [];
+                preg_match_all('/^\s*\d+\. (\S+) \(wait/m', rig_cli('queue show 400'), $m);
+                foreach ($m[1] as $channel) {
+                    $id = preg_match('/UniqueID: (\S+)/', rig_cli('core show channel ' . $channel), $u) ? $u[1] : '?';
+                    $c = row('SELECT number FROM opencallback_calls WHERE live_uniqueid = ?', [$id]);
+                    $have[] = $c ? array_search($c['number'], $who, true) : '?';
+                }
+                return implode(' ', $have) === $want;
+            }, 15, "$what ($want)");
+        } catch (ScenarioFailed $e) {
+            throw new ScenarioFailed($e->getMessage() . '; it holds: ' . implode(' ', $have));
+        }
+    };
+
+    rig_agent('add', '7001');
+    rig_agent('add', '7002');
+    $calls = [];
+    foreach ($order as $role) {
+        $calls[$role] = $role === 'b' ? real_menu_call() : real_call($role, tw_pause(600));
+        waitState($who[$role], 'waiting', 60);
+    }
+    $c = waitState($who['b'], 'held', 90);
+    check($c['requested_via'] === 'ivr', 'caller b saved their place from the phone menu while the others wait');
+    $all = ['c' => 1, 'd' => 2, 'b' => 3, 'a' => 4, 'e' => 5];
+    $expect($all, 'the true places count the saved one');
+    $queue('c d a e', 'the queue itself holds the other four, in order');
+
+    real_hangup($calls['d']);
+    waitState($who['d'], 'lost', 40);
+    sleep(5);
+    $expect($all, 'with caller d cut off, nobody moved up past the kept place');
+    real_call('d', tw_pause(600));
+    waitState($who['d'], 'requeued', 60);
+    $expect($all, 'ringing in again gave caller d their old place');
+    $queue('c d a e', 'and put them back in front of those who rang after them');
+    check((int) callOf($who['b'])['attempts'] === 0, 'caller b has not been called back yet: two are ahead');
+
+    // One agent takes the first three. The saved place gets its turn between them.
+    rig_agent('free', '7001');
+    waitState($who['c'], 'done', 40);
+    sleep(8);
+    check((int) callOf($who['b'])['attempts'] === 0, 'still not called back: one is ahead');
+    rig_agent('free', '7001');
+    waitState($who['d'], 'done', 40);
+    waitState($who['b'], 'requeued', 120);
+    $queue('b a e', 'caller b was called back in their turn and is first in the queue');
+    $expect(['b' => 1, 'a' => 2, 'e' => 3] + $places(), 'the places moved up');
+    rig_agent('free', '7001');
+    waitState($who['b'], 'done', 60);
+
+    // Two agents at once for the last two.
+    sleep(8);
+    rig_global('OCBT_TALK', '25');
+    rig_agent('free', '7001');
+    waitState($who['a'], 'done', 40);
+    rig_agent('free', '7002');
+    waitState($who['e'], 'done', 20);
+    $agents = [callOf($who['a'])['agent'], callOf($who['e'])['agent']];
+    check(strpos($agents[0], '7001') !== false && strpos($agents[1], '7002') !== false, 'the last two were answered by two agents (' . implode(', ', $agents) . ')');
+    $talking = substr_count(rig_cli('queue show 400'), '(in call)');
+    check($talking === 2, "both agents are talking at the same time ($talking)");
+
+    $answered = [];
+    $st = $GLOBALS['db']->prepare("SELECT c.number, c.result FROM opencallback_events e JOIN opencallback_calls c ON c.id = e.call_id
+        WHERE e.event = 'answered' ORDER BY e.id");
+    $st->execute();
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
+        $answered[] = array_search($r['number'], $who, true) . ':' . $r['result'];
+    }
+    check($answered === array_map(function ($role) {
+        return $role . ':answered';
+    }, $order), 'all five were answered, in the order they rang in (' . implode(' ', $answered) . ')');
+    check((int) row('SELECT COUNT(*) n FROM opencallback_calls')['n'] === 5, 'five callers, five records');
+    check(count(real_calls_to('b')) === 1, "Twilio logged one call back, to caller b's number");
+    check((int) row('SELECT COUNT(*) n FROM opencallback_texts WHERE number NOT IN (?, ?)', [$who['a'], $who['b']])['n'] === 0,
+        'no text went to the three extra callers');
+};
+
 // ---- run -------------------------------------------------------------------------------------
 
 $args = array_slice($argv, 1);
@@ -554,5 +655,9 @@ foreach ($onlyWhenNamed as $name => $fn) {
         $scenarios[$name] = $fn;
     }
 }
-echo 'business line ' . tw_number('biz') . ', caller a ' . tw_number('a') . ', caller b ' . tw_number('b') . "\n";
+echo 'business line ' . tw_number('biz');
+foreach (array_merge(['a', 'b'], array_keys(tw_state()['callers'] ?? [])) as $role) {
+    echo ", caller $role " . tw_number($role);
+}
+echo "\n";
 exit(run_scenarios($scenarios, $args, 'real_reset') ? 1 : 0);

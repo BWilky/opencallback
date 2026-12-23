@@ -28,6 +28,7 @@ require_once __DIR__ . '/guard.php';        // what these scripts may ask of Twi
 
 const TW_LOCAL = __DIR__ . '/../local';
 const TW_ROLES = ['biz' => 'OCB_NUMBER_BIZ', 'a' => 'OCB_NUMBER_A', 'b' => 'OCB_NUMBER_B'];
+const TW_MORE = 'OCB_MORE_CALLERS';   // extra callers who only ring in (roles c, d, e ...), separated by commas
 const TW_NEVER = 'OCB_NEVER';   // numbers that are never touched, separated by commas
 const TW_MARK = '; written by opencallback dev/twilio/rig.php';
 
@@ -56,7 +57,7 @@ function tw_env()
         if (tw_fake() !== '') {
             $env = ['TWILIO_ACCOUNT_SID' => 'ACfake', 'TWILIO_API_KEY_SID' => 'SKfake', 'TWILIO_API_KEY_SECRET' => 'fake'] + $env;
             // A dry run never takes numbers from the private file: only made-up ones, from the environment.
-            foreach (array_merge(array_values(TW_ROLES), [TW_NEVER, 'OCB_REPOINT_OK']) as $key) {
+            foreach (array_merge(array_values(TW_ROLES), [TW_MORE, TW_NEVER, 'OCB_REPOINT_OK']) as $key) {
                 $env[$key] = (string) getenv($key);
             }
         }
@@ -78,11 +79,11 @@ function tw_login()
         : [$env['TWILIO_ACCOUNT_SID'], $env['TWILIO_AUTH_TOKEN']];
 }
 
-/** The numbers that are never touched, as + and digits, however they were typed. */
-function tw_never()
+/** A setting that lists numbers, as + and digits, however they were typed. */
+function tw_list($key)
 {
     $out = [];
-    foreach (explode(',', tw_env()[TW_NEVER] ?? '') as $typed) {
+    foreach (explode(',', tw_env()[$key] ?? '') as $typed) {
         $digits = preg_replace('/\D/', '', $typed);
         if ($digits !== '') {
             $out[] = '+' . (strlen($digits) === 10 ? '1' : '') . $digits;
@@ -91,12 +92,19 @@ function tw_never()
     return $out;
 }
 
+/** The numbers that are never touched. */
+function tw_never()
+{
+    return tw_list(TW_NEVER);
+}
+
 /** What the gate in guard.php goes by: who takes part, what is off limits, what this rig made. */
 function tw_may()
 {
     $state = tw_state();
     $may = ['numbers' => [], 'rented' => [], 'rent' => !tw_borrowing(), 'calls' => $GLOBALS['tw_calls'] ?? [], 'protected' => tw_never(),
         'recordings' => $GLOBALS['tw_recordings'] ?? [],
+        'callers' => array_values($state['callers'] ?? []), 'line' => $state['numbers']['biz']['number'] ?? '',
         'made' => array_values(array_filter([$state['domain'] ?? '', $state['credlist'] ?? '']))];
     foreach ($state['numbers'] ?? [] as $n) {
         $may['numbers'][$n['sid']] = $n['number'];
@@ -110,7 +118,7 @@ function tw_may()
 /** Are the account's own numbers used (named in twilio.env), rather than rented ones? */
 function tw_borrowing()
 {
-    return (bool) array_filter(array_intersect_key(tw_env(), array_flip(TW_ROLES)));
+    return (bool) array_filter(array_intersect_key(tw_env(), array_flip(array_merge(array_values(TW_ROLES), [TW_MORE]))));
 }
 
 /**
@@ -264,14 +272,15 @@ function tw_lock()
     }
 }
 
-/** The number playing a part (biz, a or b), as +1... */
+/** The number playing a part (biz, a, b, or an extra caller: c, d, e ...), as +1... */
 function tw_number($role)
 {
     $state = tw_state();
-    if (empty($state['numbers'][$role]['number'])) {
+    $number = $state['numbers'][$role]['number'] ?? $state['callers'][$role] ?? '';
+    if ($number === '') {
         tw_fail("no number for \"$role\" yet: run  php rig.php provision  first");
     }
-    return $state['numbers'][$role]['number'];
+    return $number;
 }
 
 /** The address of Twilio's echo twimlet answering with this TwiML. */
@@ -381,6 +390,17 @@ function tw_borrow(array $state)
         }
         $named[] = $number;
     }
+    $callers = [];
+    foreach (tw_list(TW_MORE) as $i => $number) {
+        if (!preg_match('/^\+\d{11,15}$/', $number) || in_array($number, $never, true) || in_array($number, $named, true)) {
+            tw_fail(TW_MORE . " holds $number, which is not a whole phone number, is named twice, or is never to be touched (" . TW_NEVER . ')');
+        }
+        $named[] = $number;
+        $callers[chr(ord('c') + $i)] = $number;
+    }
+    if (isset($state['callers']) && $state['callers'] !== $callers) {
+        tw_fail(TW_MORE . ' changed since the last provision: run teardown first');
+    }
     $inService = [];
     foreach (tw_must(tw_request('GET', 'https://messaging.twilio.com/v1/Services?PageSize=100'), 'reading the messaging services')['services'] ?? [] as $service) {
         $members = tw_must(tw_request('GET', "https://messaging.twilio.com/v1/Services/{$service['sid']}/PhoneNumbers?PageSize=1000"), 'reading a messaging service');
@@ -418,10 +438,18 @@ function tw_borrow(array $state)
         }
         $found[$role] = ['sid' => $n['sid'], 'number' => $number, 'own' => true, 'before' => tw_number_settings($n)];
     }
+    foreach ($callers as $number) {
+        if ((tw_find_number($number)['phone_number'] ?? '') !== $number) {
+            tw_fail(TW_MORE . " holds $number, which is not a number on this Twilio account (write it as +1 and ten digits)");
+        }
+    }
     foreach ($found as $role => $n) {
         echo "using your own number for $role: {$n['number']}" . ($role === 'a' ? ' (only its texts are changed)' : '') . "\n";
     }
-    return tw_state(['numbers' => $found]);
+    foreach ($callers as $role => $number) {
+        echo "caller $role rings in from your own number $number (nothing on it is changed)\n";
+    }
+    return tw_state(['numbers' => $found, 'callers' => $callers]);
 }
 
 function tw_provision()
@@ -538,10 +566,9 @@ function tw_pbx_files(array $state)
     // Only the callers taking part get into the queue, and only caller B can be dialled: whatever goes
     // wrong in a test, nobody else is texted or called.
     $callers = $dial = '';
-    foreach (['a', 'b'] as $role) {
-        if (!empty($state['numbers'][$role]['number'])) {
-            $callers .= ($callers !== '' ? ' | ' : '') . '"${CALLERID(num):-10}" = "' . substr($state['numbers'][$role]['number'], -10) . '"';
-        }
+    $ringing = array_merge([$state['numbers']['a']['number'] ?? '', $state['numbers']['b']['number'] ?? ''], array_values($state['callers'] ?? []));
+    foreach (array_filter($ringing) as $number) {
+        $callers .= ($callers !== '' ? ' | ' : '') . '"${CALLERID(num):-10}" = "' . substr($number, -10) . '"';
     }
     if (!empty($state['numbers']['b']['number'])) {
         $dial = "exten => {$state['numbers']['b']['number']},1,NoOp(call back through Twilio to \${EXTEN} showing \${CALLERID(num)})\n"
@@ -656,9 +683,11 @@ function tw_restore_pbx(array $state)
 function tw_end_calls(array $state)
 {
     $numbers = array_column($state['numbers'] ?? [], 'number');
+    $line = $state['numbers']['biz']['number'] ?? '';
     foreach (['queued', 'ringing', 'in-progress'] as $status) {
         foreach (tw('GET', '/Calls.json?' . http_build_query(['Status' => $status, 'PageSize' => 100]))[1]['calls'] ?? [] as $c) {
-            if (in_array($c['from'], $numbers, true) && in_array($c['to'], $numbers, true)) {
+            if ((in_array($c['from'], $numbers, true) && in_array($c['to'], $numbers, true))
+                || (in_array($c['from'], $state['callers'] ?? [], true) && $c['to'] === $line)) {
                 $GLOBALS['tw_calls'][] = $c['sid'];
                 tw('POST', '/Calls/' . $c['sid'] . '.json', ['Status' => 'completed'], true);
             }

@@ -43,6 +43,22 @@ test('the gate: a protected number is refused even when it was borrowed by mista
     guard_no('POST', GUARD_API . '/Messages.json', ['From' => '+16045550199', 'To' => '+16045550102'], $wrong);
 });
 
+test('the gate: an extra caller may ring the business line, and nothing else', function () {
+    $may = ['callers' => ['+16045550104'], 'line' => '+16045550101'];
+    guard_ok('POST', GUARD_API . '/Calls.json', ['From' => '+16045550104', 'To' => '+16045550101'], $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550104', 'To' => '+16045550102'], $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550104', 'To' => '+16045550104'], $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550101', 'To' => '+16045550104'], $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550105', 'To' => '+16045550101'], $may);
+    guard_no('POST', GUARD_API . '/Messages.json', ['From' => '+16045550104', 'To' => '+16045550101'], $may);
+    guard_no('POST', GUARD_API . '/Messages.json', ['From' => '+16045550101', 'To' => '+16045550104'], $may);
+    guard_no('POST', GUARD_API . '/IncomingPhoneNumbers/PN4.json', ['VoiceUrl' => ''], $may);
+    // Not when it is protected, and not when no business line is known.
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550199', 'To' => '+16045550101'], ['callers' => ['+16045550199']] + $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550104', 'To' => ''], ['line' => ''] + $may);
+    guard_no('POST', GUARD_API . '/Calls.json', ['From' => '+16045550104', 'To' => '+16045550199'], ['line' => '+16045550199'] + $may);
+});
+
 test('the gate: only borrowed numbers can be changed, and never handed over', function () {
     guard_ok('POST', GUARD_API . '/IncomingPhoneNumbers/PN1.json', ['VoiceUrl' => '']);
     guard_no('POST', GUARD_API . '/IncomingPhoneNumbers/PN9.json', ['VoiceUrl' => '']);
