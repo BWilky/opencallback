@@ -7,21 +7,26 @@
  *   php real.php              run the standard scenarios (a few calls and texts each: costs cents)
  *   php real.php text menu    run those whose name contains "text" or "menu"
  *   php real.php stop         the STOP test; only runs when named, and only when caller B's number texts nobody else
+ *   php real.php spoken       the spoken place in line; only runs when named, because it records caller A's call
  *   php real.php selftest     try this script's own Twilio steps (meant for the dry run, see fake.php)
  *
  * No number and no sign-in is written in this file: they come from dev/local/ (see rig.php).
  */
 require __DIR__ . '/../pbx/lib.php';
 require __DIR__ . '/rig.php';
+require __DIR__ . '/listen.php';
 
 $GLOBALS['real_calls'] = [];
 $GLOBALS['real_seen'] = ['texts' => [], 'calls' => []];
 
+/** Twilio's settings for recording a call as it was: each side apart, and silence left in, or the timing would be lost. */
+const REAL_RECORD = ['Record' => 'true', 'RecordingChannels' => 'dual', 'Trim' => 'do-not-trim'];
+
 /** Caller $role rings the business line, then does what $twiml says. Returns Twilio's id for the call. */
-function real_call($role, $twiml)
+function real_call($role, $twiml, array $more = [])
 {
     list($code, $call) = tw('POST', '/Calls.json', ['From' => tw_number($role), 'To' => tw_number('biz'),
-        'Twiml' => '<Response>' . $twiml . '</Response>', 'Timeout' => 40]);
+        'Twiml' => '<Response>' . $twiml . '</Response>', 'Timeout' => 40] + $more);
     if ($code < 200 || $code >= 300 || empty($call['sid'])) {
         throw new ScenarioFailed("Twilio would not place caller $role's call: HTTP $code " . ($call['code'] ?? '') . ' ' . ($call['message'] ?? ''));
     }
@@ -49,6 +54,35 @@ function real_phone($role, $how)
 function real_menu_call()
 {
     real_call('b', tw_pause(8) . '<Play digits="1"/>' . tw_pause(14) . '<Play digits="1"/>' . tw_pause(8) . '<Hangup/>');
+}
+
+/**
+ * The sound of a recorded call that has ended, as its loudness every $step seconds, one list for each
+ * side of the call. The file is removed again at once.
+ */
+function real_listen($sid, $step)
+{
+    $recording = waitFor(function () use ($sid) {
+        foreach (real_read(tw('GET', "/Calls/$sid/Recordings.json"))['recordings'] ?? [] as $r) {
+            if (($r['status'] ?? '') === 'completed') {
+                return $r;
+            }
+        }
+        return null;
+    }, 60, 'Twilio has the recording ready');
+    $file = sys_get_temp_dir() . '/ocb-heard-' . $recording['sid'] . '.wav';
+    try {
+        waitFor(function () use ($recording, $file) {
+            return tw_fetch_recording($recording['sid'], $file) === 200;
+        }, 30, 'the recording was fetched');
+        $sides = [];
+        for ($i = 1, $n = (int) shell_exec('soxi -c ' . escapeshellarg($file)); $i <= $n; $i++) {
+            $sides[] = tw_levels((string) shell_exec('sox ' . escapeshellarg($file) . " -t raw -r 8000 -e signed -b 16 -L - remix $i"), 8000, $step);
+        }
+        return $sides;
+    } finally {
+        @unlink($file);
+    }
 }
 
 /** How many texts Twilio still shows between this number and anyone not taking part in the tests. */
@@ -174,6 +208,14 @@ function real_delivered($number, $kind, $seconds = 90)
     }, $seconds, "the module's record of the \"$kind\" text says delivered");
 }
 
+/** The profile's texts and spoken place as they were at provision, changed by $more. */
+function real_profile(array $more = [])
+{
+    $was = array_intersect_key(tw_state()['pbx_before']['profile'] ?? [], array_flip(['texts', 'say_place', 'say_first_after', 'say_every']));
+    $p = tw_store()->profiles()[0];
+    tw_store()->saveProfile($p['id'], $p['name'], $more + $was + $p);
+}
+
 /** Hang up everything and forget all calls, but remember which replies were already read. */
 function real_reset()
 {
@@ -192,6 +234,8 @@ function real_reset()
     }
     rig_global('OCBT_TALK', '6');
     rig_global('OCBT_RANG', '-');
+    rig_global('OCBT_QUIET', '0');
+    real_profile();   // a run that was cut short may have left it changed
     real_phone('b', 'accept');
     real_mark();
 }
@@ -384,6 +428,75 @@ $onlyWhenNamed['stop: STOP by text ends the texts, START brings them back'] = fu
     real_delivered($b, 'status');
 };
 
+$onlyWhenNamed['spoken: a caller on hold hears their true place on a real line, counting a saved place ahead'] = function () {
+    $a = tw_number('a');
+    $b = tw_number('b');
+    $said = function ($id) {
+        $st = $GLOBALS['db']->prepare("SELECT * FROM opencallback_events WHERE call_id = ? AND event = 'said' ORDER BY id");
+        $st->execute([$id]);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    };
+    $callA = '';
+    real_profile(['say_place' => 1, 'say_first_after' => 12, 'say_every' => 20, 'texts' => 0]);
+    rig_global('OCBT_QUIET', '1');   // silence instead of hold music, so that a voice stands out
+    try {
+        // The only agent is on a break, so the call back B asks for stays a saved place ahead of A.
+        rig_agent('add', '7001');
+        rig_agent('pause', '7001');
+        real_menu_call();
+        waitState($b, 'held', 90);
+        $callA = real_call('a', tw_pause(180), REAL_RECORD);
+        $c = waitState($a, 'waiting', 60);
+        check(strpos(rig_cli('queue show 400'), '1. ' . $c['channel']) !== false, 'the queue itself has caller a as number 1');
+        $first = waitFor(function () use ($said, $c) {
+            return $said($c['id'])[0] ?? null;
+        }, 30, 'the module spoke to caller a');
+        check($first['detail'] === 'place 2', 'it said place 2, counting the saved place ahead (' . $first['detail'] . ')');
+        waitFor(function () use ($said, $c) {
+            return count($said($c['id'])) >= 2;
+        }, 35, 'and said it again after the interval');
+        sleep(9);
+        check(strpos(rig_cli('queue show 400'), '1. ' . $c['channel']) !== false, 'caller a never left the queue');
+        check((int) row("SELECT COUNT(*) n FROM opencallback_events WHERE call_id = ? AND event IN ('exited', 'returned')", [$c['id']])['n'] === 0,
+            'no leaving or rejoining was recorded');
+        check(strpos(rig_cli('core show channels concise'), '@ocb-spy') === false, 'the channels that spoke are gone again');
+        $times = count($said($c['id']));
+        real_hangup($callA);
+
+        // What reached caller a's end of the line. They say nothing themselves, so the side with sound is the phone system's.
+        $step = 0.25;
+        $sides = real_listen($callA, $step);
+        check(count($sides) > 0 && count($sides[0]) * $step > 30, sprintf('the recording holds the call (%d sides, %.0f s)', count($sides), count($sides[0] ?? []) * $step));
+        usort($sides, function ($x, $y) use ($step) {
+            return tw_loudness($y, $step, 0, 600) <=> tw_loudness($x, $step, 0, 600);
+        });
+        $heard = tw_heard($sides[0], $step, 0.02);
+        say('heard on the line: ' . ($heard ? implode(', ', array_map(function ($h) use ($sides, $step) {
+            return sprintf('%.1f to %.1f s (loudness %.3f)', $h[0], $h[1], tw_loudness($sides[0], $step, $h[0], $h[1]));
+        }, $heard)) : 'nothing'));
+        check(count($heard) === $times, "a voice was heard $times times, as often as the module recorded saying it");
+        foreach ($heard as $h) {
+            check($h[1] - $h[0] > 3 && $h[1] - $h[0] < 10, sprintf('it lasted as long as the words take (%.1f s)', $h[1] - $h[0]));
+        }
+        // The recording starts when the call is picked up, about when caller a joined the queue.
+        $at = (int) $first['at'] - (int) $c['joined_at'];
+        check(abs($heard[0][0] - $at) < 6, sprintf('it began when the module says it did (heard at %.1f s, recorded at %d s)', $heard[0][0], $at));
+        $before = tw_loudness($sides[0], $step, max(0, $heard[0][0] - 6), $heard[0][0] - 1);
+        $during = tw_loudness($sides[0], $step, $heard[0][0], $heard[0][1]);
+        check($during > $before * 4, sprintf('it stands out (loudness %.3f while it was said, %.3f before)', $during, $before));
+        check(!tw_drop_recordings(), 'the recording was deleted from Twilio');
+    } finally {
+        if ($callA !== '') {
+            real_hangup($callA);
+        }
+        if (tw_drop_recordings()) {
+            say('NOTE: a recording is still at Twilio; teardown will try again to delete it');
+        }
+        rig_global('OCBT_QUIET', '0');
+        real_profile();
+    }
+};
+
 // ---- run -------------------------------------------------------------------------------------
 
 $args = array_slice($argv, 1);
@@ -408,6 +521,17 @@ if (($args[0] ?? '') === 'selftest') {
         tw('POST', '/Messages.json', ['From' => tw_number('biz'), 'To' => tw_number('a'), 'Body' => 'selftest: you are number 2']);
         real_wait_text('a', 'number 2', 60);
         real_text('a', '?');
+        if (tw_fake() !== '') {
+            // The stand-in's recording: 3 s of silence, a 2 s tone, 3 s of silence, on one side of two.
+            $sid = real_call('a', tw_pause(8), REAL_RECORD);
+            check(tw_state()['recorded'] === [$sid], 'a recorded call is noted, so teardown would know of it');
+            check(count(tw_drop_recordings(0)) === 1, 'a recording of a call still going cannot be deleted yet, and stays noted');
+            real_hangup($sid);
+            $sides = real_listen($sid, 0.25);
+            check(count($sides) === 2 && tw_heard($sides[0], 0.25, 0.02) === [] && tw_heard($sides[1], 0.25, 0.02) === [[3.0, 5.0]],
+                'the recording was fetched and the sound found where it is');
+            check(!tw_drop_recordings() && !tw_state()['recorded'], 'the recording was deleted again');
+        }
         $GLOBALS['real_calls'] = [];
         echo "   PASS\n";
         exit(0);

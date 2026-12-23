@@ -47,6 +47,7 @@ function tw_differences(array $before, array $now)
  *       protected  +numbers that are never touched, whatever the rest says
  *       calls      sids of the calls this run placed
  *       made       sids of the SIP domain and credential list the rig made
+ *       recordings sids of the recordings of calls this rig recorded
  */
 function tw_guard($method, $url, ?array $fields, array $may)
 {
@@ -76,6 +77,10 @@ function tw_guard($method, $url, ?array $fields, array $may)
     if (preg_match('#^/Calls/(CA\w+)\.json$#', $path, $m)) {
         return $method === 'POST' && $fields === ['Status' => 'completed'] && in_array($m[1], $may['calls'] ?? [], true) ? null
             : "$no (only a call placed by this run may be ended)";
+    }
+    if (preg_match('#^/Recordings/(RE\w+)\.json$#', $path, $m)) {
+        return $method === 'DELETE' && in_array($m[1], $may['recordings'] ?? [], true) ? null
+            : "$no (only a recording of a call this rig recorded may be deleted)";
     }
     if ($path === '/IncomingPhoneNumbers.json') {
         return $method === 'POST' && !empty($may['rent']) && !in_array($fields['PhoneNumber'] ?? '', $protected, true) ? null

@@ -4,7 +4,7 @@ The scenarios in `dev/pbx/` use pretend callers inside the test phone system and
 provider. The ones here do the same things over the real phone network: real numbers ring the test
 system, real texts are sent and answered, and call backs ring a real number.
 
-**State:** all nine scenarios passed against real Twilio on 2026-12-22, with module version 0.10.0 and
+**State:** all ten scenarios passed against real Twilio on 2026-12-22, with module version 0.10.0 and
 three borrowed Canadian numbers. Renting numbers was only tried against a stand-in for Twilio's API
 (`fake.php`). If a run fails for you, the list at the end says where to look first.
 
@@ -44,7 +44,8 @@ To use numbers you already have, so that nothing is rented, name all three:
   demo that answers every text, and the module would read that as the caller's reply.
 
 Every request that changes something passes a gate (`guard.php`): it lets through calls and texts
-between the three numbers, their settings, and the SIP items the rig made, and refuses the rest. The
+between the three numbers, their settings, the SIP items the rig made and the deleting of recordings
+it made, and refuses the rest. The
 test system takes calls only from A and B and can dial only B. Do not borrow a line in real use.
 
 ## Running it
@@ -84,6 +85,11 @@ After teardown the test system is back on its pretend numbers and practice texts
 | silent | The call back is picked up but no key is pressed, as by voicemail: it counts as a failed try. |
 | hangup | B hangs up in the call back menu. Their place is kept and a text says so. |
 | stop | B sends **STOP**, gets no more texts, then sends **START**. Runs only when named (`php real.php stop`), and only when B's number texts nobody outside the test. |
+| spoken | B's saved place is ahead of A, who is alone on hold. The module tells A "there are 2 calls waiting", twice. A's call is recorded, and the voice must be in the recording as often, as long and at the time the module says. Runs only when named (`php real.php spoken`). |
+
+The "spoken" test records caller A's call at Twilio: silence (the hold music is switched off for it)
+and the queue's own prompts. The recording is fetched, measured and deleted at both ends straight away.
+If the run is cut short, `teardown` deletes it. Twilio keeps a note that it existed for some weeks.
 
 The STOP test is kept apart on purpose. The phone companies remember STOP for a pair of numbers, so
 on a number that also gets other texts from the same sender it would end those too.

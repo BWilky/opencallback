@@ -16,7 +16,7 @@ require_once __DIR__ . '/guard.php';
 $file = sys_get_temp_dir() . '/ocb-fake-twilio.json';
 $db = is_file($file) ? (json_decode(file_get_contents($file), true) ?: []) : [];
 $db += ['numbers' => [], 'credlists' => [], 'credentials' => [], 'domains' => [], 'mappings' => [],
-    'messages' => [], 'calls' => [], 'seq' => 0];
+    'messages' => [], 'calls' => [], 'recordings' => [], 'seq' => 0];
 
 $method = $_SERVER['REQUEST_METHOD'];
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -199,12 +199,47 @@ if ($rest === '/Calls.json') {
         $id = $sid('CA');
         $db['calls'][$id] = ['sid' => $id, 'from' => $post['From'] ?? '', 'to' => $post['To'] ?? '', 'status' => 'in-progress',
             'direction' => 'outbound-api', 'start_time' => $now()];
+        if (($post['Record'] ?? '') === 'true') {
+            $rec = $sid('RE');
+            $db['recordings'][$rec] = ['sid' => $rec, 'call_sid' => $id, 'channels' => ($post['RecordingChannels'] ?? '') === 'dual' ? 2 : 1];
+        }
         return $answer(201, $db['calls'][$id]);
     }
     return $answer(200, ['calls' => array_values(array_reverse(array_filter($db['calls'], function ($c) use ($query) {
         return (empty($query['To']) || $c['to'] === $query['To']) && (empty($query['From']) || $c['from'] === $query['From'])
             && (empty($query['Status']) || $c['status'] === $query['Status']);
     })))]);
+}
+$ended = function ($recording) use (&$db) {
+    return ($db['calls'][$recording['call_sid']]['status'] ?? '') === 'completed';
+};
+if (preg_match('#^/Calls/(CA\w+)/Recordings\.json$#', $rest, $x)) {
+    $list = [];
+    foreach ($db['recordings'] as $r) {
+        if ($r['call_sid'] === $x[1]) {
+            $list[] = $r + ['status' => $ended($r) ? 'completed' : 'in-progress'];
+        }
+    }
+    return $answer(200, ['recordings' => $list]);
+}
+if (preg_match('#^/Recordings/(RE\w+)\.(json|wav)$#', $rest, $x) && isset($db['recordings'][$x[1]])) {
+    $r = $db['recordings'][$x[1]];
+    if (!$ended($r)) {
+        return $answer(400, ['code' => 21220, 'message' => 'the recording is not finished']);
+    }
+    if ($x[2] === 'json') {
+        return $thing('recordings', $x[1]);
+    }
+    // 3 s of silence, a 2 s tone, 3 s of silence; with two channels the tone is on the second.
+    $sound = '';
+    for ($i = 0; $i < 8 * 8000; $i++) {
+        $v = $i >= 3 * 8000 && $i < 5 * 8000 ? (int) (6000 * sin(2 * M_PI * 440 * $i / 8000)) : 0;
+        $sound .= ($r['channels'] === 2 ? pack('v', 0) : '') . pack('v', $v & 0xFFFF);
+    }
+    header('Content-Type: audio/x-wav');
+    echo 'RIFF' . pack('V', 36 + strlen($sound)) . 'WAVEfmt ' . pack('VvvVVvv', 16, 1, $r['channels'], 8000, 16000 * $r['channels'], 2 * $r['channels'], 16)
+        . 'data' . pack('V', strlen($sound)) . $sound;
+    return true;
 }
 if (preg_match('#^/Calls/(CA\w+)\.json$#', $rest, $x)) {
     return $thing('calls', $x[1], isset($post['Status']) ? ['status' => $post['Status']] : []);

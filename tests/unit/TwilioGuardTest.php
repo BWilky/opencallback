@@ -64,6 +64,17 @@ test('the gate: only calls this run placed can be ended', function () {
     guard_no('POST', GUARD_API . '/Calls/CA1.json', ['Url' => 'https://example.com/']);
 });
 
+test('the gate: only recordings of calls this run recorded can be removed', function () {
+    $mine = ['recordings' => ['RE1']];
+    guard_ok('DELETE', GUARD_API . '/Recordings/RE1.json', null, $mine);
+    guard_no('DELETE', GUARD_API . '/Recordings/RE2.json', null, $mine);
+    guard_no('DELETE', GUARD_API . '/Recordings/RE1.json');
+    guard_no('POST', GUARD_API . '/Recordings/RE1.json', ['Status' => 'stopped'], $mine);
+    guard_no('DELETE', GUARD_API . '/Recordings.json', null, $mine);
+    guard_no('POST', GUARD_API . '/Calls/CA1/Recordings.json', [], $mine);
+    guard_ok('GET', GUARD_API . '/Calls/CA1/Recordings.json');
+});
+
 test('the gate: SIP things can be made, but only our own changed or removed', function () {
     guard_ok('POST', GUARD_API . '/SIP/CredentialLists.json', ['FriendlyName' => 'ocb-test']);
     guard_ok('POST', GUARD_API . '/SIP/Domains.json', ['FriendlyName' => 'ocb-test']);

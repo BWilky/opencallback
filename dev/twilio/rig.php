@@ -96,6 +96,7 @@ function tw_may()
 {
     $state = tw_state();
     $may = ['numbers' => [], 'rented' => [], 'rent' => !tw_borrowing(), 'calls' => $GLOBALS['tw_calls'] ?? [], 'protected' => tw_never(),
+        'recordings' => $GLOBALS['tw_recordings'] ?? [],
         'made' => array_values(array_filter([$state['domain'] ?? '', $state['credlist'] ?? '']))];
     foreach ($state['numbers'] ?? [] as $n) {
         $may['numbers'][$n['sid']] = $n['number'];
@@ -125,10 +126,7 @@ function tw_request($method, $url, ?array $fields = null, $restoring = false)
         tw_fail($refused);
     }
     $placing = $method === 'POST' && substr($url, -11) === '/Calls.json';
-    if (tw_fake() !== '') {
-        $url = str_replace(['https://api.twilio.com', 'https://messaging.twilio.com'], [tw_fake() . '/api', tw_fake() . '/messaging'], $url);
-    }
-    $ch = curl_init($url);
+    $ch = curl_init(tw_address($url));
     curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30,
         CURLOPT_USERPWD => implode(':', tw_login())]);
     if ($fields !== null) {
@@ -140,8 +138,78 @@ function tw_request($method, $url, ?array $fields = null, $restoring = false)
     $json = json_decode((string) $body, true);
     if ($placing && !empty($json['sid'])) {
         $GLOBALS['tw_calls'][] = $json['sid'];
+        if (($fields['Record'] ?? '') === 'true') {
+            // On record at once, so teardown can delete the recording if this run is cut short.
+            tw_state(['recorded' => array_merge(tw_state()['recorded'] ?? [], [$json['sid']])]);
+        }
     }
     return [$code, is_array($json) ? $json : []];
+}
+
+/** Where a request really goes: to Twilio, or to the stand-in in a dry run. */
+function tw_address($url)
+{
+    return tw_fake() === '' ? $url
+        : str_replace(['https://api.twilio.com', 'https://messaging.twilio.com'], [tw_fake() . '/api', tw_fake() . '/messaging'], $url);
+}
+
+/** Fetch a recording's sound into $file, which only this user can read. Returns the HTTP status. */
+function tw_fetch_recording($sid, $file)
+{
+    @unlink($file);
+    $out = fopen($file, 'x');
+    if (!$out || !chmod($file, 0600)) {
+        tw_fail("could not write $file");
+    }
+    $ch = curl_init(tw_address('https://api.twilio.com/2010-04-01/Accounts/' . tw_env()['TWILIO_ACCOUNT_SID'] . "/Recordings/$sid.wav"));
+    curl_setopt_array($ch, [CURLOPT_FILE => $out, CURLOPT_FOLLOWLOCATION => true, CURLOPT_TIMEOUT => 60, CURLOPT_USERPWD => implode(':', tw_login())]);
+    curl_exec($ch);
+    $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+    fclose($out);
+    return $code;
+}
+
+/**
+ * Delete the recordings of the calls this rig recorded. Twilio only deletes one when its call has
+ * ended and it is ready, so this waits a while. Returns the calls whose recording is still there;
+ * they stay on record, so teardown tries them again.
+ */
+function tw_drop_recordings($seconds = 60)
+{
+    $calls = tw_state()['recorded'] ?? [];
+    if (!$calls) {
+        return [];
+    }
+    $until = time() + $seconds;
+    $empty = [];
+    while (true) {
+        foreach ($calls as $i => $call) {
+            list($code, $json) = tw('GET', "/Calls/$call/Recordings.json");
+            if ($code !== 200 && $code !== 404) {
+                continue;
+            }
+            $found = array_filter($json['recordings'] ?? [], function ($r) {
+                return !in_array($r['status'] ?? '', ['deleted', 'absent'], true);
+            });
+            // None yet can mean it is still being made; asked a few times, it means the call was never picked up.
+            $empty[$call] = $found ? 0 : ($empty[$call] ?? 0) + 1;
+            $gone = $found || $empty[$call] >= 4;
+            foreach ($found as $r) {
+                $GLOBALS['tw_recordings'][] = $r['sid'];
+                list($code) = tw('DELETE', '/Recordings/' . $r['sid'] . '.json');
+                $gone = $gone && (($code >= 200 && $code < 300) || $code === 404);
+            }
+            if ($gone) {
+                unset($calls[$i]);
+                tw_state(['recorded' => array_values($calls)]);
+            }
+        }
+        if (!$calls || time() >= $until) {
+            return array_values($calls);
+        }
+        sleep(3);
+    }
 }
 
 function tw($method, $path, ?array $fields = null, $restoring = false)
@@ -440,7 +508,7 @@ function tw_provision()
 function tw_pbx_fields()
 {
     return [['sms_provider', 'sms_from', 'twilio_account_sid', 'twilio_key_sid', 'twilio_secret', 'inbound_mode', 'poll_seconds'],
-        ['public_number', 'cid', 'dial_context', 'dial_format', 'text_patterns']];
+        ['public_number', 'cid', 'dial_context', 'dial_format', 'text_patterns', 'texts', 'say_place', 'say_first_after', 'say_every']];
 }
 
 function tw_store()
@@ -448,7 +516,7 @@ function tw_store()
     return \FreePBX::Opencallback()->store();
 }
 
-/** The custom SIP and dialplan files, and what the rig writes into them. */
+/** The custom SIP, dialplan and hold music files, and what the rig writes into them. */
 function tw_pbx_files(array $state)
 {
     $d = $state['domain_name'];
@@ -481,10 +549,15 @@ function tw_pbx_files(array $state)
             . " same => n,Dial(PJSIP/\${EXTEN}@ocbtw-out,45)\n same => n,Hangup()\n";
     }
     $dialplan = "[ocbtest-twilio-in]\nexten => ocbin,1,NoOp(from Twilio: \${CALLERID(all)})\n"
+        . " same => n,ExecIf(\$[\"\${OCBT_QUIET}\" = \"1\"]?Set(__VQ_MOH=ocbtest-quiet))\n"
         . " same => n,GotoIf(\$[" . ($callers ?: '0') . "]?ext-queues,400,1)\n same => n,Hangup(21)\n"
         . "exten => _[+0-9].,1,Goto(ocbin,1)\nexten => s,1,Goto(ocbin,1)\n\n"
         . "[ocbtest-twilio-out]\n{$dial}exten => _X.,1,Goto(+\${EXTEN},1)\nexten => i,1,Hangup(21)\n";
-    return ['/etc/asterisk/pjsip_custom_post.conf' => $sip, '/etc/asterisk/extensions_custom.conf' => $dialplan];
+    // Hold "music" that is silence, for hearing what is said to a caller (OCBT_QUIET). It is really sent:
+    // without any sound going out, a line from behind a router can go dead.
+    $quiet = "[ocbtest-quiet]\nmode=playlist\nentry=/var/lib/asterisk/sounds/en/silence/10\n";
+    return ['/etc/asterisk/pjsip_custom_post.conf' => $sip, '/etc/asterisk/extensions_custom.conf' => $dialplan,
+        '/etc/asterisk/musiconhold_custom.conf' => $quiet];
 }
 
 /** Put the rig's block into a custom file (or take it out when $content is ''), leaving the rest of the file alone. */
@@ -610,6 +683,13 @@ function tw_teardown()
         echo "texted START for {$state['stopped']}, after an unfinished STOP test: HTTP $code\n";
     }
     $left = [];
+    if (!empty($state['recorded'])) {
+        $kept = tw_drop_recordings();
+        echo 'recordings of test calls: ' . ($kept ? 'NOT all deleted' : 'deleted') . "\n";
+        if ($kept) {
+            $left['recorded'] = $kept;
+        }
+    }
     $gone = function ($code) {
         return ($code >= 200 && $code < 300) || $code === 404;
     };
