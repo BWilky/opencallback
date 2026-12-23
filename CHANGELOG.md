@@ -25,8 +25,11 @@ the module says so and changes nothing; the destination, putting a call in at th
 back, and moving a saved place to the front work on any version.
 
 Tried on a FreePBX 17 / Asterisk 22 test system with simulated callers (twelve scenarios with real
-calls between them, in `dev/pbx/moves.php`), and by its unit tests. Not yet tried: Asterisk 18 or
-20, FreePBX 16, a real phone line, and putting in a call that is talking to an agent.
+calls between them, in `dev/pbx/moves.php`), and by its unit tests. On 2026-12-23 all twelve
+real-phone scenarios in `dev/twilio/` passed with this version. The new one, "move", has four real
+callers: moved to the front and to a place, cut off and back at the front, given an old place back,
+and put back into the line while talking to an agent. Agents were simulated. Not yet tried: Asterisk
+18 or 20, and FreePBX 16.
 
 ## 0.10.0
 

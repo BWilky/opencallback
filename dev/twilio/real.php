@@ -9,6 +9,7 @@
  *   php real.php stop         the STOP test; only runs when named, and only when caller B's number texts nobody else
  *   php real.php spoken       the spoken place in line; only runs when named, because it records caller A's call
  *   php real.php five         five callers at once; only runs when named, and needs three extra callers (OCB_MORE_CALLERS)
+ *   php real.php move         moving callers in the line; only runs when named, and needs two extra callers (OCB_MORE_CALLERS)
  *   php real.php selftest     try this script's own Twilio steps (meant for the dry run, see fake.php)
  *
  * No number and no sign-in is written in this file: they come from dev/local/ (see rig.php).
@@ -250,6 +251,51 @@ function real_two_on_hold()
     $callB = real_call('b', tw_pause(300));
     waitState(tw_number('b'), 'waiting', 60);
     return $callB;
+}
+
+/**
+ * Asterisk's own queue holds these callers, front to back ("c d a"): each channel in it is matched to a
+ * caller's record. $who is role => number. A caller is recorded as back a moment before they are in the
+ * queue, so this waits a little.
+ */
+function real_queue_holds(array $who, $want, $what)
+{
+    $have = [];
+    try {
+        waitFor(function () use ($who, $want, &$have) {
+            $have = [];
+            preg_match_all('/^\s*\d+\. (\S+) \(wait/m', rig_cli('queue show 400'), $m);
+            foreach ($m[1] as $channel) {
+                $id = preg_match('/UniqueID: (\S+)/', rig_cli('core show channel ' . $channel), $u) ? $u[1] : '?';
+                $c = row('SELECT number FROM opencallback_calls WHERE live_uniqueid = ?', [$id]);
+                $have[] = $c ? array_search($c['number'], $who, true) : '?';
+            }
+            return implode(' ', $have) === $want;
+        }, 15, "$what ($want)");
+    } catch (ScenarioFailed $e) {
+        throw new ScenarioFailed($e->getMessage() . '; it holds: ' . implode(' ', $have));
+    }
+}
+
+/** Send the service a command the way another program would, and return its answer, which must be yes. */
+function real_command(array $fields)
+{
+    global $amp_conf;
+    $ami = new \FreePBX\modules\Opencallback\Ami($amp_conf['ASTMANAGERHOST'], $amp_conf['ASTMANAGERPORT'], $amp_conf['AMPMGRUSER'], $amp_conf['AMPMGRPASS']);
+    if (!$ami->connect(\FreePBX\modules\Opencallback\CommandClient::FILTERS)) {
+        throw new ScenarioFailed('could not sign in to Asterisk: ' . $ami->error);
+    }
+    $r = \FreePBX\modules\Opencallback\CommandClient::ask($ami, $fields + ['Queue' => '400', 'By' => 'Scenario'])['result'];
+    if (!$r || $r['Ok'] !== '1') {
+        throw new ScenarioFailed($fields['Do'] . ' was not done: ' . ($r ? $r['Error'] : 'no answer'));
+    }
+    return $r;
+}
+
+/** Is this call still up, by Twilio's own account? */
+function real_call_is_up($sid)
+{
+    return (real_read(tw('GET', '/Calls/' . $sid . '.json'))['status'] ?? '') === 'in-progress';
 }
 
 $scenarios = [];
@@ -514,24 +560,8 @@ $onlyWhenNamed['five: five callers at once, one saving a place and one cut off, 
             return $places() == $want;
         }, 20, $what . ': ' . json_encode($want));
     };
-    // Who Asterisk's own queue holds, front to back: each channel in it is matched to a caller's record.
-    // A caller is recorded as back a moment before they are in the queue, so this waits a little.
     $queue = function ($want, $what) use ($who) {
-        $have = [];
-        try {
-            waitFor(function () use ($who, $want, &$have) {
-                $have = [];
-                preg_match_all('/^\s*\d+\. (\S+) \(wait/m', rig_cli('queue show 400'), $m);
-                foreach ($m[1] as $channel) {
-                    $id = preg_match('/UniqueID: (\S+)/', rig_cli('core show channel ' . $channel), $u) ? $u[1] : '?';
-                    $c = row('SELECT number FROM opencallback_calls WHERE live_uniqueid = ?', [$id]);
-                    $have[] = $c ? array_search($c['number'], $who, true) : '?';
-                }
-                return implode(' ', $have) === $want;
-            }, 15, "$what ($want)");
-        } catch (ScenarioFailed $e) {
-            throw new ScenarioFailed($e->getMessage() . '; it holds: ' . implode(' ', $have));
-        }
+        real_queue_holds($who, $want, $what);
     };
 
     rig_agent('add', '7001');
@@ -596,6 +626,95 @@ $onlyWhenNamed['five: five callers at once, one saving a place and one cut off, 
     check(count(real_calls_to('b')) === 1, "Twilio logged one call back, to caller b's number");
     check((int) row('SELECT COUNT(*) n FROM opencallback_texts WHERE number NOT IN (?, ?)', [$who['a'], $who['b']])['n'] === 0,
         'no text went to the three extra callers');
+};
+
+$onlyWhenNamed['move: callers are moved in the line, and a call that is with an agent is put back into it'] = function () {
+    if (count(tw_state()['callers'] ?? []) < 2) {
+        throw new ScenarioFailed('two extra callers are needed: name them in OCB_MORE_CALLERS (dev/local/twilio.env), then teardown and provision');
+    }
+    $order = ['c', 'd', 'a', 'b'];
+    $who = array_combine($order, array_map('tw_number', $order));
+    $move = function ($role, $place) use ($who) {
+        return real_command(['Do' => 'move', 'Call' => (string) callOf($who[$role])['id'], 'Place' => (string) $place]);
+    };
+    $commands = tw_store()->setting('commands', '0');
+    tw_store()->setSetting('commands', '1');
+    try {
+        rig_agent('add', '7001');
+        $calls = [];
+        foreach ($order as $role) {
+            $calls[$role] = real_call($role, tw_pause(600));
+            waitState($who[$role], 'waiting', 60);
+        }
+        real_queue_holds($who, 'c d a b', 'four callers wait in the order they rang');
+
+        // To the front, and to an exact place.
+        $before = callOf($who['b']);
+        $r = $move('b', 'front');
+        check($r['From'] === '4' && $r['Place'] === '1', 'the service says: caller b, from place 4 to place 1');
+        real_queue_holds($who, 'b c d a', 'caller b is first');
+        $after = callOf($who['b']);
+        check($after['channel'] === $before['channel'] && $after['joined_at'] === $before['joined_at'], 'on the same call, with the time they waited kept');
+        check(real_call_is_up($calls['b']), "and Twilio has caller b's call still up");
+        check($move('c', 3)['Place'] === '3', 'the service says: caller c, to place 3');
+        real_queue_holds($who, 'b d c a', 'caller c is third');
+
+        // Cut off after being moved.
+        sleep(6);
+        real_hangup($calls['b']);
+        waitState($who['b'], 'lost', 40);
+        $calls['b'] = real_call('b', tw_pause(600));
+        waitState($who['b'], 'requeued', 60);
+        real_queue_holds($who, 'b d c a', 'caller b was cut off, rang in again and is first again');
+
+        // Back too late: the kept place is gone, but the old one can be given back.
+        real_hangup($calls['d']);
+        $lost = waitState($who['d'], 'lost', 40);
+        exec('fwconsole opencallback cancel ' . (int) $lost['id']);
+        waitState($who['d'], 'cancelled', 10);
+        $calls['d'] = real_call('d', tw_pause(600));
+        waitFor(function () use ($who, $lost) {
+            $c = callOf($who['d']);
+            return (int) $c['id'] !== (int) $lost['id'] && $c['state'] === 'waiting';
+        }, 60, 'caller d rang in too late and is a new caller');
+        real_queue_holds($who, 'b c a d', 'so they are last');
+        $r = $move('d', 'old');
+        check($r['Place'] === '2' && $r['Old'] === (string) $lost['id'], 'the service says: caller d, to place 2, from their earlier call');
+        real_queue_holds($who, 'b d c a', 'caller d has their old place');
+
+        // An agent answers caller b, and the call is put back into the line while they talk.
+        rig_global('OCBT_TALK', '90');
+        rig_agent('free', '7001');
+        $talk = waitState($who['b'], 'done', 40);
+        sleep(6);
+        check(substr_count(rig_cli('queue show 400'), '(in call)') === 1, 'caller b is talking to an agent');
+        real_queue_holds($who, 'd c a', 'the other three wait');
+        $r = real_command(['Do' => 'put', 'Channel' => $talk['channel'], 'Place' => '2']);
+        check($r['Joined'] === '1' && $r['Place'] === '2', 'the service says: in the queue, at place 2');
+        real_queue_holds($who, 'd b c a', 'caller b waits again, second in line');
+        check(real_call_is_up($calls['b']), "and Twilio has caller b's call still up");
+
+        // Everyone is answered, in the order the line has now.
+        rig_global('OCBT_TALK', '4');
+        foreach (['d', 'b', 'c', 'a'] as $role) {
+            sleep(8);
+            rig_agent('free', '7001');
+            waitState($who[$role], 'done', 40);
+        }
+        $answered = [];
+        $st = $GLOBALS['db']->prepare("SELECT c.number FROM opencallback_events e JOIN opencallback_calls c ON c.id = e.call_id
+            WHERE e.event = 'answered' ORDER BY e.id");
+        $st->execute();
+        foreach ($st->fetchAll(PDO::FETCH_COLUMN) as $number) {
+            $answered[] = array_search($number, $who, true);
+        }
+        check($answered === ['b', 'd', 'b', 'c', 'a'], 'all were answered in the order of the line, caller b twice (' . implode(' ', $answered) . ')');
+        check((int) row('SELECT COUNT(*) n FROM opencallback_texts WHERE number NOT IN (?, ?)', [$who['a'], $who['b']])['n'] === 0,
+            'no text went to the extra callers');
+    } finally {
+        tw_store()->setSetting('commands', $commands);
+        rig_global('OCBT_TALK', '6');
+    }
 };
 
 // ---- run -------------------------------------------------------------------------------------
